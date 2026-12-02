@@ -249,7 +249,7 @@ func (s *batchService) Download(ctx context.Context, req *core.BatchDownloadRequ
 			}
 
 			// Read blob data from storage
-			reader, err := s.storage.Get(ctx, hash)
+			reader, err := blobContent(blob)
 			if err != nil {
 				result.Success = false
 				result.Error = fmt.Sprintf("failed to read: %v", err)
@@ -311,7 +311,7 @@ func (s *batchService) Download(ctx context.Context, req *core.BatchDownloadRequ
 				continue
 			}
 
-			reader, err := s.storage.Get(ctx, hash)
+			reader, err := blobContent(blob)
 			if err != nil {
 				result.Success = false
 				result.Error = fmt.Sprintf("failed to read: %v", err)
@@ -385,7 +385,7 @@ func (s *batchService) Download(ctx context.Context, req *core.BatchDownloadRequ
 				continue
 			}
 
-			reader, err := s.storage.Get(ctx, hash)
+			reader, err := blobContent(blob)
 			if err != nil {
 				result.Success = false
 				result.Error = fmt.Sprintf("failed to read: %v", err)
@@ -632,6 +632,17 @@ func (s *batchService) CleanupExpiredJobs(ctx context.Context) (int, error) {
 	})
 
 	return count, nil
+}
+
+// blobContent returns the bytes GetFromHash loaded, which are decrypted for a
+// server-encrypted blob. Reading the storage object instead would hand out
+// its ciphertext. GetFromHash leaves the bytes empty, without an error, when
+// the storage read fails.
+func blobContent(blob *core.Blob) (io.ReadCloser, error) {
+	if len(blob.Blob) == 0 && blob.Size > 0 {
+		return nil, fmt.Errorf("blob content unavailable")
+	}
+	return io.NopCloser(bytes.NewReader(blob.Blob)), nil
 }
 
 // addExtension adds a file extension based on MIME type.
