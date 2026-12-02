@@ -9,3 +9,6 @@ src/bud-04/data/
 CLAUDE.md
 .claude
 .claude/
+
+# DKIM keys never belong in this public repo (dead keys removed 2026-12-01)
+dkim-keys/
