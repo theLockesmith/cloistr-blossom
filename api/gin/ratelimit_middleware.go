@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -259,23 +260,26 @@ func BandwidthLimitMiddleware(
 			}
 		}
 
+		// For downloads, track bytes after response (for metrics only - can't
+		// block after). Deferred, so a stream aborted with a panic is charged
+		// for what it sent too.
+		if c.Request.Method == "GET" || batchDownload {
+			defer func() {
+				bytesWritten := int64(c.Writer.Size())
+				if bytesWritten > 0 {
+					_, _, _ = limiter.AllowBytes(
+						context.WithoutCancel(c.Request.Context()),
+						"download:"+key,
+						bytesWritten,
+						downloadLimitBytes,
+						window,
+					)
+				}
+			}()
+		}
+
 		// Process request
 		c.Next()
-
-		// For downloads, track bytes after response (for metrics only - can't block after)
-		if c.Request.Method == "GET" || batchDownload {
-			bytesWritten := int64(c.Writer.Size())
-			if bytesWritten > 0 {
-				// Just track, don't block (response already sent)
-				_, _, _ = limiter.AllowBytes(
-					c.Request.Context(),
-					"download:"+key,
-					bytesWritten,
-					downloadLimitBytes,
-					window,
-				)
-			}
-		}
 	}
 }
 

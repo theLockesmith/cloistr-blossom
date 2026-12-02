@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"go.uber.org/zap"
 	"log"
 	"time"
 
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+	"go.uber.org/zap"
 
 	ginApi "git.aegis-hq.xyz/coldforge/cloistr-blossom/api/gin"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"

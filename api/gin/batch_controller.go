@@ -328,13 +328,15 @@ func (r *bytesReader) Read(p []byte) (n int, err error) {
 
 // RegisterBatchRoutes registers the /batch routes.
 func RegisterBatchRoutes(r *gin.Engine, c *BatchController, log *zap.Logger) {
-	batch := r.Group("/batch", batchConcurrencyLimit(maxConcurrentBatchRequests))
+	batch := r.Group("/batch")
 	{
 		// Upload requires auth
 		batch.POST("/upload", nostrAuthMiddleware("upload", log), c.BatchUpload)
 
 		// Download can be done without auth (public blobs) or with auth
-		batch.POST("/download", c.BatchDownload)
+		// Download has no auth and streams for as long as the client reads,
+		// so it gets its own pool, capped per address; nothing else waits on it.
+		batch.POST("/download", downloadConcurrencyLimit(maxConcurrentBatchDownloads, maxBatchDownloadsPerIP), c.BatchDownload)
 
 		// Delete requires auth
 		batch.DELETE("", nostrAuthMiddleware("delete", log), c.BatchDelete)

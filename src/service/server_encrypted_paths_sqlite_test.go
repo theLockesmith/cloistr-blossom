@@ -211,3 +211,20 @@ func TestBatchStatus_CapsHashCount(t *testing.T) {
 	_, err = svc.Status(context.Background(), &core.BatchStatusRequest{Hashes: hashes})
 	require.ErrorIs(t, err, core.ErrBatchTooManyFiles)
 }
+
+// GetDescriptor's Size is what GET serves: the plaintext length for a
+// server-encrypted blob, not the stored ciphertext length. Batch status
+// reports it, so the two must agree.
+func TestGetDescriptor_SizeIsServedPlaintextSize(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e0a"
+	data := []byte("seventeen bytes!!")
+	blobs, _ := serverEncryptedFixture(t, hash, data)
+
+	desc, err := blobs.GetDescriptor(context.Background(), hash)
+	require.NoError(t, err)
+	full, err := blobs.GetFromHash(context.Background(), hash)
+	require.NoError(t, err)
+	require.Equal(t, int64(len(data)), desc.Size)
+	require.Equal(t, int64(len(full.Blob)), desc.Size)
+	require.Equal(t, full.Size, desc.Size)
+}
