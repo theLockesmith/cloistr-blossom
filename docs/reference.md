@@ -705,6 +705,29 @@ expiration:
   grace_period: 0s       # Delay after expiry before deletion
 ```
 
+### Rotating the master key
+
+Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypted_dek` wrapped under the master key. Rotating the master key rewraps those DEKs; the stored blob bytes are not touched.
+
+**Guards.** The server refuses to start when `encryption.enabled` is true and `master_key` is empty (an unset `ENCRYPTION_MASTER_KEY` expands to empty), when server-encrypted blobs exist and no key is configured, or when the configured keys open none of the 20 newest server-encrypted DEKs. A download of a blob this server cannot decrypt answers 500 `DOWNLOAD_FAILED`; it never serves the stored ciphertext.
+
+**Procedure** (two replicas, no failed downloads at any point):
+
+1. Generate the new key: `openssl rand -hex 32`. Leave the old key in `ENCRYPTION_MASTER_KEY`. Put the **new** key in `ENCRYPTION_MASTER_KEY_PREVIOUS` for this step only (the slot is decrypt-only, so this stages the new key for reading before any pod writes with it), and set `previous_master_keys: [${ENCRYPTION_MASTER_KEY_PREVIOUS}]` in the config. Roll out. Every pod can now read DEKs wrapped under either key, and still wraps new ones under the old key.
+2. Swap the two secret values: new key in `ENCRYPTION_MASTER_KEY`, old key in `ENCRYPTION_MASTER_KEY_PREVIOUS`. Roll out. New uploads wrap under the new key, and pods still on step 1 can read them.
+3. In a running pod, dry run, then apply, then dry run again:
+   ```
+   blossom-rewrap-keys            # counts each DEK and checks it opens; writes nothing
+   blossom-rewrap-keys -apply     # rewraps DEKs still under the old key
+   blossom-rewrap-keys            # expect 0 under a previous key, no FAILED lines
+   ```
+   It reads the pod's `config.yml`, takes no key on the command line and prints none, and exits 1 if any DEK opens with no configured key (listed as `FAILED`) or changed during the run (`CHANGED`, rerun to pick it up). Each new wrap is checked under the new key before it is written, and a rerun skips DEKs already under the new key.
+4. Remove `ENCRYPTION_MASTER_KEY_PREVIOUS` and `previous_master_keys`, and roll out. The startup check confirms the new key opens the newest DEKs.
+
+Skipping step 1 also works, but while step 2 rolls out, pods still on the old key answer 500 for blobs uploaded to pods already on the new key.
+
+**Limit.** Rewrapping protects against someone who holds the old master key and reads the database after the rotation. Anyone who holds the old key and also copied `encrypted_dek` values from before the rotation can still unwrap those DEKs and decrypt those blobs; closing that needs the blobs re-encrypted under new DEKs, which this procedure does not do.
+
 ---
 
 ## Deployment

@@ -2,6 +2,7 @@ package gin
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -179,6 +180,13 @@ func getBlob(
 			services,
 			hash,
 		)
+		if errors.Is(err, bud01.ErrBlobUndecryptable) {
+			// A key problem on this server, not a missing blob: say so
+			// loudly instead of 404, and never fall back to the stored bytes.
+			metrics.DownloadsTotal.WithLabelValues("error").Inc()
+			clerrors.InternalError(clerrors.CodeDownloadFailed, err.Error()).Abort(ctx)
+			return
+		}
 		if err != nil {
 			// Check federation for fallback URLs
 			if federation := services.Federation(); federation != nil && federation.IsEnabled() {
