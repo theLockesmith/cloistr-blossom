@@ -177,7 +177,7 @@ func TestBatchConcurrencyLimit(t *testing.T) {
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	r := gin.New()
-	r.POST("/batch/download", batchConcurrencyLimit(1), func(c *gin.Context) {
+	r.POST("/batch/download", downloadConcurrencyLimit(1, 1), func(c *gin.Context) {
 		entered <- struct{}{}
 		<-release
 		c.Status(http.StatusOK)

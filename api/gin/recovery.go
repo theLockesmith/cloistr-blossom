@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -19,15 +21,22 @@ import (
 // path only, not the request headers, which carry nostr auth events.
 func recoveryMiddleware(log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		start := time.Now()
 		defer func() {
 			r := recover()
 			if r == nil {
 				return
 			}
 			if r == http.ErrAbortHandler {
+				// The panic skips ginzap's access line, which runs after
+				// c.Next(), so this line carries the access fields.
 				log.Warn("response aborted",
+					zap.Int("status", c.Writer.Status()),
 					zap.String("method", c.Request.Method),
 					zap.String("path", c.Request.URL.Path),
+					zap.String("ip", c.ClientIP()),
+					zap.Int("size", c.Writer.Size()),
+					zap.Duration("latency", time.Since(start)),
 					zap.String("errors", c.Errors.String()))
 				panic(r)
 			}
@@ -62,27 +71,45 @@ func isBrokenConnection(r any) bool {
 	return strings.Contains(msg, "broken pipe") || strings.Contains(msg, "connection reset by peer")
 }
 
-// maxConcurrentBatchRequests caps batch requests in flight per process. A
-// batch download holds a blob in memory and streams for as long as the
-// client reads, so an unbounded number of them is an easy way to exhaust the
-// server.
-const maxConcurrentBatchRequests = 8
+// maxConcurrentBatchDownloads caps batch downloads in flight per process,
+// and maxBatchDownloadsPerIP caps them per client address. A batch download
+// needs no auth, holds a blob in memory and streams for as long as the
+// client reads, so without these a few slow readers could exhaust the server.
+const (
+	maxConcurrentBatchDownloads = 8
+	maxBatchDownloadsPerIP      = 2
+)
 
-// batchConcurrencyLimit lets at most n requests through at once and answers
-// 503 with Retry-After to the rest.
-func batchConcurrencyLimit(n int) gin.HandlerFunc {
-	slots := make(chan struct{}, n)
+// downloadConcurrencyLimit lets at most total requests through at once, and
+// at most perIP from one client address, answering 503 with Retry-After to
+// the rest.
+func downloadConcurrencyLimit(total, perIP int) gin.HandlerFunc {
+	var mu sync.Mutex
+	inFlight := 0
+	byIP := make(map[string]int)
 	return func(c *gin.Context) {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-			c.Next()
-		default:
+		ip := c.ClientIP()
+		mu.Lock()
+		if inFlight >= total || byIP[ip] >= perIP {
+			mu.Unlock()
 			c.Header("Retry-After", "5")
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 				"error":   "SERVICE_UNAVAILABLE",
-				"message": "too many batch requests in progress, try again shortly",
+				"message": "too many batch downloads in progress, try again shortly",
 			})
+			return
 		}
+		inFlight++
+		byIP[ip]++
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			inFlight--
+			if byIP[ip]--; byIP[ip] == 0 {
+				delete(byIP, ip)
+			}
+			mu.Unlock()
+		}()
+		c.Next()
 	}
 }
