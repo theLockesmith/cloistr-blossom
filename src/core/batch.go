@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
@@ -139,7 +140,8 @@ type BatchStatusResponse struct {
 // BatchConfig contains configuration for batch operations.
 type BatchConfig struct {
 	MaxUploadFiles     int           `yaml:"max_upload_files"`      // Max files per upload batch
-	MaxDownloadFiles   int           `yaml:"max_download_files"`    // Max files per download batch
+	MaxDownloadFiles   int           `yaml:"max_download_files"`    // Max distinct files per download batch
+	MaxDownloadBytes   int64         `yaml:"max_download_bytes"`    // Max total content per download batch
 	MaxDeleteFiles     int           `yaml:"max_delete_files"`      // Max files per delete batch
 	MaxUploadSizeBytes int64         `yaml:"max_upload_size_bytes"` // Max total size for batch upload
 	MaxFileSizeBytes   int64         `yaml:"-"`                     // Max size of each file (the server's max_upload_size_bytes); 0 = no per-file cap
@@ -153,6 +155,7 @@ func DefaultBatchConfig() BatchConfig {
 	return BatchConfig{
 		MaxUploadFiles:     50,
 		MaxDownloadFiles:   100,
+		MaxDownloadBytes:   500 * 1024 * 1024, // 500 MB
 		MaxDeleteFiles:     100,
 		MaxUploadSizeBytes: 500 * 1024 * 1024, // 500 MB
 		AsyncThreshold:     10,
@@ -160,6 +163,15 @@ func DefaultBatchConfig() BatchConfig {
 		JobTTL:             24 * time.Hour,
 	}
 }
+
+var (
+	// ErrBatchTooManyFiles means a batch names more distinct blobs than allowed.
+	ErrBatchTooManyFiles = errors.New("too many files in batch")
+	// ErrBatchTooLarge means a batch download's content exceeds the byte cap.
+	ErrBatchTooLarge = errors.New("batch download too large")
+	// ErrBatchBadRequest means a batch request is malformed.
+	ErrBatchBadRequest = errors.New("invalid batch request")
+)
 
 // BatchService handles batch operations on blobs.
 type BatchService interface {
