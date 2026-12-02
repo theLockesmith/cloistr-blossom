@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -148,17 +149,27 @@ func (c *BatchController) BatchDownload(ctx *gin.Context) {
 		return
 	}
 
+	// No auth: every blob is already public by hash through GET /:hash, so
+	// this exposes nothing new. Its cost is bounded instead: repeats are
+	// fetched once, the file count and total bytes are capped before anything
+	// is read, and the archive is streamed rather than built in memory.
 	reader, response, err := c.batch.Download(ctx.Request.Context(), &req)
-	if err != nil {
+	switch {
+	case errors.Is(err, core.ErrBatchTooLarge):
+		clerrors.New(clerrors.CodeRequestTooLarge, err.Error(), http.StatusRequestEntityTooLarge).Abort(ctx)
+		return
+	case errors.Is(err, core.ErrBatchTooManyFiles), errors.Is(err, core.ErrBatchBadRequest):
+		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
+		return
+	case err != nil:
 		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
 		return
 	}
 	defer reader.Close()
 
-	// Set headers
+	// Set headers. The archive is streamed, so its length is not known.
 	ctx.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", response.Filename))
 	ctx.Header("Content-Type", response.ContentType)
-	ctx.Header("Content-Length", strconv.FormatInt(response.Size, 10))
 	ctx.Header("X-File-Count", strconv.Itoa(response.FileCount))
 
 	// Stream the archive

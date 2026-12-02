@@ -451,6 +451,8 @@ HEAD, PATCH and DELETE take the same signed upload token as the creating POST an
 | POST | `/batch/status` | No | Check multiple statuses |
 | GET | `/batch/jobs/:job_id` | No | Get job status |
 
+**Batch download:** no auth, since every blob is already public by hash through `GET /:hash`. Repeated hashes are fetched once; at most 100 distinct blobs and 500 MB of content per request (400 and 413 otherwise, checked before anything is sent); the archive is streamed, so there is no `Content-Length`, and a blob that fails mid-stream ends the archive truncated. It counts against the per-address download request limit.
+
 **Limits:** 50 upload, 100 download/delete, 500MB total upload
 
 ### AI Content Moderation (Admin)

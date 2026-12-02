@@ -3,7 +3,6 @@ package service
 import (
 	"archive/tar"
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -208,266 +207,152 @@ func (s *batchService) Upload(ctx context.Context, req *core.BatchUploadRequest)
 	return response, nil
 }
 
-// Download creates an archive of multiple blobs for download.
+// Download streams an archive of the requested blobs. Repeated hashes are
+// fetched once. The request is checked up front from blob metadata alone:
+// more than MaxDownloadFiles distinct blobs or more than MaxDownloadBytes of
+// content is refused before anything is read. The archive is then written
+// into a pipe one blob at a time, so memory holds one blob, not the archive.
+// The response's Size is 0 because the archive length is not known in advance.
 func (s *batchService) Download(ctx context.Context, req *core.BatchDownloadRequest) (io.ReadCloser, *core.BatchDownloadResponse, error) {
-	if len(req.Hashes) == 0 {
-		return nil, nil, fmt.Errorf("no hashes provided")
+	hashes := uniqueHashes(req.Hashes)
+	if len(hashes) == 0 {
+		return nil, nil, fmt.Errorf("%w: no hashes provided", core.ErrBatchBadRequest)
 	}
-
-	if len(req.Hashes) > s.config.MaxDownloadFiles {
-		return nil, nil, fmt.Errorf("too many files: max %d allowed", s.config.MaxDownloadFiles)
+	if len(hashes) > s.config.MaxDownloadFiles {
+		return nil, nil, fmt.Errorf("%w: max %d distinct files allowed", core.ErrBatchTooManyFiles, s.config.MaxDownloadFiles)
 	}
 
 	format := req.Format
 	if format == "" {
 		format = "zip"
 	}
-
-	// Create buffer for archive
-	var buf bytes.Buffer
-	var results []core.BatchItemResult
-	var totalSize int64
-	var fileCount int
-
+	contentType, extension := "", ""
 	switch format {
 	case "zip":
-		zw := zip.NewWriter(&buf)
-
-		for i, hash := range req.Hashes {
-			result := core.BatchItemResult{
-				Index: i,
-				Hash:  hash,
-			}
-
-			// Get blob metadata
-			blob, err := s.blobStorage.GetFromHash(ctx, hash)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("blob not found: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			// Read blob data from storage
-			reader, err := blobContent(blob)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to read: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			// Create file in zip
-			filename := hash
-			if blob.Type != "" {
-				filename = s.addExtension(hash, blob.Type)
-			}
-
-			fw, err := zw.Create(filename)
-			if err != nil {
-				reader.Close()
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to create zip entry: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			n, err := io.Copy(fw, reader)
-			reader.Close()
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to write to zip: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			result.Success = true
-			result.Size = n
-			result.MimeType = blob.Type
-			result.Filename = filename
-			results = append(results, result)
-			totalSize += n
-			fileCount++
-		}
-
-		if err := zw.Close(); err != nil {
-			return nil, nil, fmt.Errorf("failed to finalize zip: %w", err)
-		}
-
+		contentType, extension = "application/zip", ".zip"
 	case "tar":
-		tw := tar.NewWriter(&buf)
-
-		for i, hash := range req.Hashes {
-			result := core.BatchItemResult{
-				Index: i,
-				Hash:  hash,
-			}
-
-			blob, err := s.blobStorage.GetFromHash(ctx, hash)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("blob not found: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			reader, err := blobContent(blob)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to read: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			data, err := io.ReadAll(reader)
-			reader.Close()
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to read data: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			filename := hash
-			if blob.Type != "" {
-				filename = s.addExtension(hash, blob.Type)
-			}
-
-			hdr := &tar.Header{
-				Name: filename,
-				Mode: 0644,
-				Size: int64(len(data)),
-			}
-
-			if err := tw.WriteHeader(hdr); err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to write tar header: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			n, err := tw.Write(data)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to write to tar: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			result.Success = true
-			result.Size = int64(n)
-			result.MimeType = blob.Type
-			result.Filename = filename
-			results = append(results, result)
-			totalSize += int64(n)
-			fileCount++
-		}
-
-		if err := tw.Close(); err != nil {
-			return nil, nil, fmt.Errorf("failed to finalize tar: %w", err)
-		}
-
+		contentType, extension = "application/x-tar", ".tar"
 	case "tar.gz":
-		gw := gzip.NewWriter(&buf)
-		tw := tar.NewWriter(gw)
-
-		for i, hash := range req.Hashes {
-			result := core.BatchItemResult{
-				Index: i,
-				Hash:  hash,
-			}
-
-			blob, err := s.blobStorage.GetFromHash(ctx, hash)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("blob not found: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			reader, err := blobContent(blob)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to read: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			data, err := io.ReadAll(reader)
-			reader.Close()
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to read data: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			filename := hash
-			if blob.Type != "" {
-				filename = s.addExtension(hash, blob.Type)
-			}
-
-			hdr := &tar.Header{
-				Name: filename,
-				Mode: 0644,
-				Size: int64(len(data)),
-			}
-
-			if err := tw.WriteHeader(hdr); err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to write tar header: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			n, err := tw.Write(data)
-			if err != nil {
-				result.Success = false
-				result.Error = fmt.Sprintf("failed to write to tar: %v", err)
-				results = append(results, result)
-				continue
-			}
-
-			result.Success = true
-			result.Size = int64(n)
-			result.MimeType = blob.Type
-			result.Filename = filename
-			results = append(results, result)
-			totalSize += int64(n)
-			fileCount++
-		}
-
-		if err := tw.Close(); err != nil {
-			return nil, nil, fmt.Errorf("failed to finalize tar: %w", err)
-		}
-		if err := gw.Close(); err != nil {
-			return nil, nil, fmt.Errorf("failed to finalize gzip: %w", err)
-		}
-
+		contentType, extension = "application/gzip", ".tar.gz"
 	default:
-		return nil, nil, fmt.Errorf("unsupported format: %s", format)
+		return nil, nil, fmt.Errorf("%w: unsupported format: %s", core.ErrBatchBadRequest, format)
 	}
 
-	contentType := "application/zip"
-	extension := ".zip"
-	switch format {
-	case "tar":
-		contentType = "application/x-tar"
-		extension = ".tar"
-	case "tar.gz":
-		contentType = "application/gzip"
-		extension = ".tar.gz"
+	var results []core.BatchItemResult
+	var entries []archiveEntry
+	var totalSize int64
+	for i, hash := range hashes {
+		result := core.BatchItemResult{Index: i, Hash: hash}
+		blob, err := s.blobStorage.GetDescriptor(ctx, hash)
+		if err != nil {
+			result.Error = fmt.Sprintf("blob not found: %v", err)
+			results = append(results, result)
+			continue
+		}
+		totalSize += blob.Size
+		if totalSize > s.config.MaxDownloadBytes {
+			return nil, nil, fmt.Errorf("%w: max %d bytes", core.ErrBatchTooLarge, s.config.MaxDownloadBytes)
+		}
+		filename := hash
+		if blob.Type != "" {
+			filename = s.addExtension(hash, blob.Type)
+		}
+		entries = append(entries, archiveEntry{hash: hash, filename: filename})
+		result.Success = true
+		result.Size = blob.Size
+		result.MimeType = blob.Type
+		result.Filename = filename
+		results = append(results, result)
 	}
 
-	response := &core.BatchDownloadResponse{
+	pr, pw := io.Pipe()
+	go func() {
+		pw.CloseWithError(s.writeArchive(ctx, pw, format, entries))
+	}()
+
+	return pr, &core.BatchDownloadResponse{
 		Filename:    fmt.Sprintf("batch-download-%d%s", time.Now().Unix(), extension),
-		Size:        int64(buf.Len()),
 		ContentType: contentType,
-		FileCount:   fileCount,
+		FileCount:   len(entries),
 		Results:     results,
+	}, nil
+}
+
+type archiveEntry struct{ hash, filename string }
+
+// uniqueHashes drops repeats, keeping first-seen order.
+func uniqueHashes(hashes []string) []string {
+	seen := make(map[string]bool, len(hashes))
+	var out []string
+	for _, h := range hashes {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// writeArchive writes each entry's content to w as it is loaded. A blob that
+// cannot be loaded ends the archive with an error: the headers are already
+// sent, so a truncated archive is the only way left to say it failed.
+func (s *batchService) writeArchive(ctx context.Context, w io.Writer, format string, entries []archiveEntry) error {
+	content := func(hash string) ([]byte, error) {
+		// GetFromHash returns plaintext for a server-encrypted blob; the
+		// storage object would be ciphertext.
+		blob, err := s.blobStorage.GetFromHash(ctx, hash)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", hash, err)
+		}
+		if len(blob.Blob) == 0 && blob.Size > 0 {
+			return nil, fmt.Errorf("read %s: content unavailable", hash)
+		}
+		return blob.Blob, nil
 	}
 
-	return io.NopCloser(&buf), response, nil
+	if format == "zip" {
+		zw := zip.NewWriter(w)
+		for _, e := range entries {
+			data, err := content(e.hash)
+			if err != nil {
+				return err
+			}
+			fw, err := zw.Create(e.filename)
+			if err != nil {
+				return err
+			}
+			if _, err := fw.Write(data); err != nil {
+				return err
+			}
+		}
+		return zw.Close()
+	}
+
+	var gw *gzip.Writer
+	if format == "tar.gz" {
+		gw = gzip.NewWriter(w)
+		w = gw
+	}
+	tw := tar.NewWriter(w)
+	for _, e := range entries {
+		data, err := content(e.hash)
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: e.filename, Mode: 0644, Size: int64(len(data))}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if gw != nil {
+		return gw.Close()
+	}
+	return nil
 }
 
 // Delete removes multiple blobs.
@@ -632,17 +517,6 @@ func (s *batchService) CleanupExpiredJobs(ctx context.Context) (int, error) {
 	})
 
 	return count, nil
-}
-
-// blobContent returns the bytes GetFromHash loaded, which are decrypted for a
-// server-encrypted blob. Reading the storage object instead would hand out
-// its ciphertext. GetFromHash leaves the bytes empty, without an error, when
-// the storage read fails.
-func blobContent(blob *core.Blob) (io.ReadCloser, error) {
-	if len(blob.Blob) == 0 && blob.Size > 0 {
-		return nil, fmt.Errorf("blob content unavailable")
-	}
-	return io.NopCloser(bytes.NewReader(blob.Blob)), nil
 }
 
 // addExtension adds a file extension based on MIME type.

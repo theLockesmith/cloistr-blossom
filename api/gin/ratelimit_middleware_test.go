@@ -799,6 +799,12 @@ func TestClassifyRequest(t *testing.T) {
 			path:         "/files/abc123",
 			expectedType: "general",
 		},
+		{
+			name:         "batch download serves content",
+			method:       "POST",
+			path:         "/batch/download",
+			expectedType: "download",
+		},
 	}
 
 	for _, tt := range tests {
