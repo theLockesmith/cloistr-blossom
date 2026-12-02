@@ -283,6 +283,11 @@ func classifyRequest(c *gin.Context) string {
 		return "upload"
 	}
 
+	// A batch download serves blob content, so it counts as a download.
+	if method == "POST" && path == "/batch/download" {
+		return "download"
+	}
+
 	// Download requests (blob retrieval)
 	if method == "GET" {
 		// Blob download paths: /:hash, /:hash/thumb, /:hash/hls/*

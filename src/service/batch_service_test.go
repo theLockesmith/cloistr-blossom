@@ -149,7 +149,13 @@ func (m *mockBlobStorage) DeleteReference(ctx context.Context, pubkey string, sh
 }
 
 func (m *mockBlobStorage) GetDescriptor(ctx context.Context, sha256 string) (*core.Blob, error) {
-	return nil, core.ErrBlobNotFound
+	blob, exists := m.blobs[sha256]
+	if !exists {
+		return nil, core.ErrBlobNotFound
+	}
+	desc := *blob
+	desc.Blob = nil
+	return &desc, nil
 }
 
 func (m *mockBlobStorage) IsEncryptionEnabled() bool {
@@ -692,7 +698,7 @@ func TestBatchDownload_ZipFormat(t *testing.T) {
 
 	assert.Equal(t, "application/zip", resp.ContentType)
 	assert.Equal(t, 2, resp.FileCount)
-	assert.Greater(t, resp.Size, int64(0))
+	assert.Zero(t, resp.Size, "the archive is streamed, so its length is not known up front")
 
 	// Verify ZIP archive
 	data, err := io.ReadAll(reader)
