@@ -245,9 +245,13 @@ func getBlob(
 			return
 		}
 
-		// Cache the processed result (1 hour TTL)
-		cacheKey := variantCacheKey(hash, opts)
-		services.Cache().Set(ctx.Request.Context(), cacheKey, result.Data, time.Hour)
+		// Cache the processed result (1 hour TTL). Never for a server-encrypted
+		// blob: the variant is plaintext, and the cache is shared with other
+		// services, so caching it would undo encryption at rest.
+		if blob.EncryptionMode != core.EncryptionModeServer {
+			cacheKey := variantCacheKey(hash, opts)
+			services.Cache().Set(ctx.Request.Context(), cacheKey, result.Data, time.Hour)
+		}
 
 		setSecurityHeaders(ctx, result.ContentType, hash)
 		ctx.Header("Content-Type", result.ContentType)

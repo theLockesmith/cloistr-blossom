@@ -139,8 +139,7 @@ func (c *BatchController) mayUpload(ctx *gin.Context, pubkey string) bool {
 // POST /batch/download
 func (c *BatchController) BatchDownload(ctx *gin.Context) {
 	var req core.BatchDownloadRequest
-	if err := ctx.ShouldBindJSON(&req); err != nil {
-		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("invalid request: %v", err)).Abort(ctx)
+	if !bindBatchJSON(ctx, &req) {
 		return
 	}
 
@@ -175,8 +174,11 @@ func (c *BatchController) BatchDownload(ctx *gin.Context) {
 	// Stream the archive
 	ctx.Status(http.StatusOK)
 	if _, err := io.Copy(ctx.Writer, reader); err != nil {
-		// Can't send error response here, headers already sent
-		return
+		// The 200 and part of the archive are already sent. Ending normally
+		// would make an archive cut at an entry boundary look complete, so
+		// abort the response instead; recoveryMiddleware logs it.
+		_ = ctx.Error(fmt.Errorf("batch download aborted mid-stream: %w", err))
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -190,8 +192,7 @@ func (c *BatchController) BatchDelete(ctx *gin.Context) {
 	}
 
 	var req core.BatchDeleteRequest
-	if err := ctx.ShouldBindJSON(&req); err != nil {
-		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("invalid request: %v", err)).Abort(ctx)
+	if !bindBatchJSON(ctx, &req) {
 		return
 	}
 
@@ -226,8 +227,7 @@ func (c *BatchController) BatchDelete(ctx *gin.Context) {
 // POST /batch/status
 func (c *BatchController) BatchStatus(ctx *gin.Context) {
 	var req core.BatchStatusRequest
-	if err := ctx.ShouldBindJSON(&req); err != nil {
-		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("invalid request: %v", err)).Abort(ctx)
+	if !bindBatchJSON(ctx, &req) {
 		return
 	}
 
@@ -237,6 +237,10 @@ func (c *BatchController) BatchStatus(ctx *gin.Context) {
 	}
 
 	response, err := c.batch.Status(ctx.Request.Context(), &req)
+	if errors.Is(err, core.ErrBatchTooManyFiles) {
+		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
+		return
+	}
 	if err != nil {
 		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
 		return
@@ -324,7 +328,7 @@ func (r *bytesReader) Read(p []byte) (n int, err error) {
 
 // RegisterBatchRoutes registers the /batch routes.
 func RegisterBatchRoutes(r *gin.Engine, c *BatchController, log *zap.Logger) {
-	batch := r.Group("/batch")
+	batch := r.Group("/batch", batchConcurrencyLimit(maxConcurrentBatchRequests))
 	{
 		// Upload requires auth
 		batch.POST("/upload", nostrAuthMiddleware("upload", log), c.BatchUpload)
@@ -342,4 +346,23 @@ func RegisterBatchRoutes(r *gin.Engine, c *BatchController, log *zap.Logger) {
 		batch.GET("/jobs/:job_id", nostrAuthMiddleware("get", log), c.GetBatchJob)
 		batch.DELETE("/jobs/:job_id", nostrAuthMiddleware("delete", log), c.CancelBatchJob)
 	}
+}
+
+// maxBatchJSONBytes caps a batch request's JSON body: 100 hashes are ~7 KB.
+const maxBatchJSONBytes = 1 << 20
+
+// bindBatchJSON reads a capped JSON body into req, answering 413 or 400 and
+// reporting false when it cannot.
+func bindBatchJSON(ctx *gin.Context, req any) bool {
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBatchJSONBytes)
+	if err := ctx.ShouldBindJSON(req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			clerrors.New(clerrors.CodeRequestTooLarge, "request body too large", http.StatusRequestEntityTooLarge).Abort(ctx)
+			return false
+		}
+		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("invalid request: %v", err)).Abort(ctx)
+		return false
+	}
+	return true
 }

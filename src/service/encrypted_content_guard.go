@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 )
 
@@ -23,4 +25,15 @@ func refuseServerEncrypted(ctx context.Context, blobs core.BlobStorage, hash str
 		return fmt.Errorf("blob %s: %w", hash, core.ErrBlobServerEncrypted)
 	}
 	return nil
+}
+
+// openRawObject opens a blob's storage object for callers that need the
+// stored bytes themselves (torrent pieces, IPFS content, transcoder input).
+// It refuses a server-encrypted blob, whose object is ciphertext, so the guard
+// sits at the read rather than relying on each entry point to call it first.
+func openRawObject(ctx context.Context, blobs core.BlobStorage, store storage.StorageBackend, hash string) (io.ReadCloser, error) {
+	if err := refuseServerEncrypted(ctx, blobs, hash); err != nil {
+		return nil, err
+	}
+	return store.Get(ctx, hash)
 }

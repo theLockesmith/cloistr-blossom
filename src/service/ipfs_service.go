@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -93,7 +94,10 @@ func (s *ipfsService) PinBlob(ctx context.Context, blobHash string, name string)
 	}
 
 	// Get blob content from storage
-	reader, err := s.storage.Get(ctx, blobHash)
+	reader, err := openRawObject(ctx, s.blobs, s.storage, blobHash)
+	if errors.Is(err, core.ErrBlobServerEncrypted) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", core.ErrBlobNotFound, err)
 	}

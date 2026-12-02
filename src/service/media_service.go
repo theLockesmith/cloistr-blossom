@@ -161,8 +161,9 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 	thumbHash := sha256.Sum256(result.Data)
 	hashStr := hex.EncodeToString(thumbHash[:])
 
-	// Cache the result
-	if s.cache != nil {
+	// Cache the result, unless the original is server-encrypted: the
+	// thumbnail is plaintext and the cache is shared with other services.
+	if s.cache != nil && original.EncryptionMode != core.EncryptionModeServer {
 		s.cache.Set(ctx, cacheKey, result.Data, s.cacheTTL)
 	}
 

@@ -444,6 +444,9 @@ func (s *batchService) Status(ctx context.Context, req *core.BatchStatusRequest)
 	if len(req.Hashes) == 0 {
 		return nil, fmt.Errorf("no hashes provided")
 	}
+	if len(uniqueHashes(req.Hashes)) > s.config.MaxDownloadFiles {
+		return nil, fmt.Errorf("%w: max %d distinct hashes allowed", core.ErrBatchTooManyFiles, s.config.MaxDownloadFiles)
+	}
 
 	response := &core.BatchStatusResponse{
 		Items: make([]core.BatchStatusItem, len(req.Hashes)),
@@ -454,23 +457,14 @@ func (s *batchService) Status(ctx context.Context, req *core.BatchStatusRequest)
 			Hash: hash,
 		}
 
-		exists, err := s.blobStorage.Exists(ctx, hash)
-		if err != nil {
-			item.Exists = false
-			response.Items[i] = item
-			continue
-		}
-
-		item.Exists = exists
-
-		if exists {
-			blob, err := s.blobStorage.GetFromHash(ctx, hash)
-			if err == nil {
-				item.Size = blob.Size
-				item.MimeType = blob.Type
-				item.Created = blob.Uploaded
-				item.URL = blob.Url
-			}
+		// Metadata only: GetFromHash would load (and decrypt) the whole blob.
+		blob, err := s.blobStorage.GetDescriptor(ctx, hash)
+		if err == nil {
+			item.Exists = true
+			item.Size = blob.Size
+			item.MimeType = blob.Type
+			item.Created = blob.Uploaded
+			item.URL = blob.Url
 		}
 
 		response.Items[i] = item

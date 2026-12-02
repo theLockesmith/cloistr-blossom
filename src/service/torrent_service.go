@@ -269,7 +269,7 @@ func calculatePieceLength(fileSize int64) int64 {
 // generatePiecesStreaming computes SHA1 hashes for each piece by streaming
 // the file from storage. This avoids loading the entire file into memory.
 func (s *torrentService) generatePiecesStreaming(ctx context.Context, blobHash string, pieceLength int64) ([]byte, int, error) {
-	reader, err := s.storage.Get(ctx, blobHash)
+	reader, err := openRawObject(ctx, s.blobs, s.storage, blobHash)
 	if err != nil {
 		return nil, 0, err
 	}
