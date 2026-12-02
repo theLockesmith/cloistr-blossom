@@ -13,10 +13,10 @@
 package encryption
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -60,6 +60,8 @@ var (
 	ErrInvalidHexKey      = errors.New("key must be valid hex-encoded 32 bytes")
 	ErrDecryptionFailed   = errors.New("decryption failed: invalid ciphertext or key")
 	ErrEncryptionDisabled = errors.New("encryption is not enabled")
+	// ErrPreviousIsCurrent means a previous master key equals the current one.
+	ErrPreviousIsCurrent = errors.New("is the same as the current master key")
 	// ErrKeyUnavailable means a blob is stored with server-side encryption
 	// but this server has no master key to decrypt it with.
 	ErrKeyUnavailable = errors.New("blob is server-side encrypted but no master key is configured")
@@ -87,9 +89,14 @@ func NewEncryptor(masterKeyHex string, previousKeysHex ...string) (*Encryptor, e
 		if h == "" {
 			continue
 		}
-		_, gcm, err := parseKEK(h)
+		prev, gcm, err := parseKEK(h)
 		if err != nil {
 			return nil, fmt.Errorf("previous master key %d: %w", i, err)
+		}
+		// The current key listed as previous would make a rewrap report
+		// nothing to do while the rotation is not actually done.
+		if subtle.ConstantTimeCompare(prev, kek) == 1 {
+			return nil, fmt.Errorf("previous master key %d: %w", i, ErrPreviousIsCurrent)
 		}
 		e.previous = append(e.previous, gcm)
 	}
@@ -265,7 +272,7 @@ func (e *Encryptor) RewrapDEK(encryptedDEKb64 string) (newDEKb64 string, rewrapp
 		return "", false, err
 	}
 	check, checkIndex, err := e.UnwrapDEK(newDEKb64)
-	if err != nil || checkIndex != 0 || !bytes.Equal(check, dek) {
+	if err != nil || checkIndex != 0 || subtle.ConstantTimeCompare(check, dek) != 1 {
 		return "", false, fmt.Errorf("rewrapped DEK failed its check under the current key")
 	}
 	return newDEKb64, true, nil

@@ -713,7 +713,7 @@ Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypte
 
 **Procedure** (two replicas, no failed downloads at any point):
 
-1. Generate the new key: `openssl rand -hex 32`. Put it in the secret as `ENCRYPTION_MASTER_KEY_PREVIOUS`, leave the old key as `ENCRYPTION_MASTER_KEY`, and set `previous_master_keys: [${ENCRYPTION_MASTER_KEY_PREVIOUS}]` in the config. Roll out. Every pod can now read DEKs wrapped under either key, and still wraps new ones under the old key.
+1. Generate the new key: `openssl rand -hex 32`. Leave the old key in `ENCRYPTION_MASTER_KEY`. Put the **new** key in `ENCRYPTION_MASTER_KEY_PREVIOUS` for this step only (the slot is decrypt-only, so this stages the new key for reading before any pod writes with it), and set `previous_master_keys: [${ENCRYPTION_MASTER_KEY_PREVIOUS}]` in the config. Roll out. Every pod can now read DEKs wrapped under either key, and still wraps new ones under the old key.
 2. Swap the two secret values: new key in `ENCRYPTION_MASTER_KEY`, old key in `ENCRYPTION_MASTER_KEY_PREVIOUS`. Roll out. New uploads wrap under the new key, and pods still on step 1 can read them.
 3. In a running pod, dry run, then apply, then dry run again:
    ```

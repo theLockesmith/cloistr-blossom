@@ -1,6 +1,7 @@
 package encryption
 
 import (
+	"errors"
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
@@ -611,5 +612,15 @@ func formatSize(bytes int) string {
 		return fmt.Sprintf("%dKB", bytes/KB)
 	default:
 		return fmt.Sprintf("%dB", bytes)
+	}
+}
+
+func TestNewEncryptor_RejectsCurrentKeyAsPrevious(t *testing.T) {
+	key, err := GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewEncryptor(key, key); !errors.Is(err, ErrPreviousIsCurrent) {
+		t.Fatalf("err = %v, want ErrPreviousIsCurrent", err)
 	}
 }
