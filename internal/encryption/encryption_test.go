@@ -624,3 +624,15 @@ func TestNewEncryptor_RejectsCurrentKeyAsPrevious(t *testing.T) {
 		t.Fatalf("err = %v, want ErrPreviousIsCurrent", err)
 	}
 }
+
+// An empty previous key is almost always an unset ENCRYPTION_MASTER_KEY_PREVIOUS
+// during a rotation; skipping it would leave old DEKs unreadable without a word.
+func TestNewEncryptor_RejectsEmptyPreviousKey(t *testing.T) {
+	key, err := GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewEncryptor(key, ""); !errors.Is(err, ErrEmptyPreviousKey) {
+		t.Fatalf("err = %v, want ErrEmptyPreviousKey", err)
+	}
+}

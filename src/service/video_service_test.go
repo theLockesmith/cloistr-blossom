@@ -27,7 +27,7 @@ func TestVideoServiceIsSupported(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -56,7 +56,7 @@ func TestVideoServiceFFmpegAvailability(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -89,7 +89,7 @@ func TestVideoServiceTranscodeStatusNotFound(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -111,7 +111,7 @@ func TestVideoServiceManifestNotFound(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -163,7 +163,7 @@ func TestVideoServiceDASHManifestNotFound(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -185,7 +185,7 @@ func TestVideoServiceDASHSegmentNotFound(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -215,7 +215,7 @@ func TestVideoServiceAddSubtitleValid(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -258,7 +258,7 @@ func TestVideoServiceAddSubtitleInvalid(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -289,7 +289,7 @@ func TestVideoServiceGetSubtitleNotFound(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -311,7 +311,7 @@ func TestVideoServiceListSubtitles(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -363,7 +363,7 @@ func TestVideoServiceDeleteSubtitle(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)
@@ -481,7 +481,7 @@ func TestVideoServiceSubtitleWithBOM(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc, err := NewVideoService(localStorage, memCache, VideoConfig{
+	svc, err := NewVideoService(plaintextBlobs{}, localStorage, memCache, VideoConfig{
 		WorkDir:    tempDir,
 		CDNBaseUrl: "http://localhost:8000",
 	}, log)

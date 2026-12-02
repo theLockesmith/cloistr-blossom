@@ -124,6 +124,12 @@ func redirectToCDN(ctx *gin.Context, services core.Services, hash string) bool {
 	if !services.CDN().ShouldRedirect() {
 		return false
 	}
+	// The CDN serves the storage object, which for a server-encrypted blob is
+	// ciphertext: serve those directly. If the mode cannot be read, do not
+	// redirect either; the direct path decides.
+	if desc, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash); err != nil || desc.EncryptionMode == core.EncryptionModeServer {
+		return false
+	}
 	cdnURL, err := services.CDN().GetBlobURL(ctx.Request.Context(), hash, "")
 	if err != nil || cdnURL == "" {
 		return false

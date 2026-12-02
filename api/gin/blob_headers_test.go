@@ -220,3 +220,24 @@ func TestBlobHead_MatchesGetCDNRedirect(t *testing.T) {
 	assert.Equal(t, "https://cdn.example/"+testBlobHash, head.Header().Get("Location"))
 	assert.Equal(t, get.Header().Get("Location"), head.Header().Get("Location"))
 }
+
+// With cdn.redirect on, GET and HEAD 302'd every blob to its storage object.
+// For a server-encrypted blob that object is ciphertext, so the client got
+// ciphertext as the file. Those blobs must be served directly.
+func TestBlobGetAndHead_NoCDNRedirectForServerEncrypted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := blobHeaderServices{
+		blobs: &oneBlobStorage{blob: core.Blob{Sha256: testBlobHash, Type: "image/png", Blob: pngBytes, Size: int64(len(pngBytes)), EncryptionMode: core.EncryptionModeServer}},
+		cdn:   redirectCDN{},
+	}
+	r := gin.New()
+	r.GET("/:hash", getBlob(svc))
+	r.HEAD("/:hash", hasBlob(svc))
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, "/"+testBlobHash, nil))
+		assert.Equal(t, http.StatusOK, w.Code, method)
+		assert.Empty(t, w.Header().Get("Location"), method)
+	}
+}

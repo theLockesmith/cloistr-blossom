@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -50,6 +51,10 @@ func startTranscode(
 		// Start transcoding
 		job, err := services.Video().StartTranscode(ctx.Request.Context(), hash, nil)
 		if err != nil {
+			if errors.Is(err, core.ErrBlobServerEncrypted) {
+				clerrors.Conflict(clerrors.CodeResourceConflict, "blob is stored with server-side encryption and cannot be transcoded").Abort(ctx)
+				return
+			}
 			if err == core.ErrTranscodeInProgress {
 				// Return existing job status
 				job, _ = services.Video().GetTranscodeStatus(ctx.Request.Context(), hash)

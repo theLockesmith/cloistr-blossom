@@ -202,7 +202,7 @@ func New(
 		log.Fatal(err.Error())
 	}
 
-	videoService, err := NewVideoService(storageBackend, appCache, VideoConfig{
+	videoService, err := NewVideoService(blobService, storageBackend, appCache, VideoConfig{
 		WorkDir:    conf.Transcoding.WorkDir,
 		FFmpegPath: conf.Transcoding.FFmpegPath,
 		CDNBaseUrl: conf.CdnUrl,

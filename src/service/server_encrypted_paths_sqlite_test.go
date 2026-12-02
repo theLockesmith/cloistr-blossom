@@ -117,3 +117,16 @@ func TestPinBlob_RefusesServerEncryptedBlob(t *testing.T) {
 	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
 	require.Zero(t, adds.Load(), "asked the pinning service to pin ciphertext")
 }
+
+// Transcoding read the raw storage object, so it would hand ffmpeg the
+// ciphertext; decrypting instead would leave plaintext HLS segments at rest.
+// It must refuse a server-encrypted blob.
+func TestStartTranscode_RefusesServerEncryptedBlob(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e04"
+	blobs, store := serverEncryptedFixture(t, hash, []byte("encrypted video bytes"))
+	video, err := NewVideoService(blobs, store, nil, VideoConfig{WorkDir: t.TempDir(), FFmpegPath: "/bin/true"}, zap.NewNop())
+	require.NoError(t, err)
+
+	_, err = video.StartTranscode(context.Background(), hash, nil)
+	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
+}

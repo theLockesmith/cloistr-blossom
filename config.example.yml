@@ -48,12 +48,13 @@ quota:
 # The server refuses to start if enabled is true and master_key is empty (an
 # unset ENCRYPTION_MASTER_KEY expands to empty), or if the keys open none of the
 # newest encrypted blobs. previous_master_keys are retired keys kept during a
-# rotation: they only decrypt. See docs/reference.md, "Rotating the master key".
+# rotation only: they only decrypt, and an empty entry (an unset variable)
+# refuses to start. See docs/reference.md, "Rotating the master key".
 # encryption:
 #   enabled: true
 #   master_key: ${ENCRYPTION_MASTER_KEY}  # 32-byte hex (generate: openssl rand -hex 32)
-#   previous_master_keys:
-#     - ${ENCRYPTION_MASTER_KEY_PREVIOUS}  # empty entries are ignored
+#   previous_master_keys:                # only during a rotation
+#     - ${ENCRYPTION_MASTER_KEY_PREVIOUS}  # must be set; empty refuses to start
 
 # CDN integration (optional)
 # Configure content delivery for better performance and reduced bandwidth costs.
