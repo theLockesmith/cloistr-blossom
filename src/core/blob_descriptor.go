@@ -7,6 +7,9 @@ import (
 
 var (
 	ErrBlobNotFound = errors.New("blob not found")
+	// ErrBlobServerEncrypted means the operation would expose a server-encrypted
+	// blob's stored bytes, which are ciphertext, as its content.
+	ErrBlobServerEncrypted = errors.New("blob is stored with server-side encryption")
 	// ErrReferenceNotFound: DeleteReference removed nothing, because the key
 	// had no reference or a concurrent delete removed it first. The caller
 	// must not credit usage.

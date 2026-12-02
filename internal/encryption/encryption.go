@@ -62,6 +62,8 @@ var (
 	ErrEncryptionDisabled = errors.New("encryption is not enabled")
 	// ErrPreviousIsCurrent means a previous master key equals the current one.
 	ErrPreviousIsCurrent = errors.New("is the same as the current master key")
+	// ErrEmptyPreviousKey means a previous master key entry is empty.
+	ErrEmptyPreviousKey = errors.New("previous master key is empty")
 	// ErrKeyUnavailable means a blob is stored with server-side encryption
 	// but this server has no master key to decrypt it with.
 	ErrKeyUnavailable = errors.New("blob is server-side encrypted but no master key is configured")
@@ -69,8 +71,9 @@ var (
 
 // NewEncryptor creates a new Encryptor with the given master key.
 // The key should be 32 bytes (256 bits) hex-encoded. previousKeysHex are
-// retired master keys, used only to unwrap DEKs wrapped before a rotation;
-// empty entries are skipped.
+// retired master keys, used only to unwrap DEKs wrapped before a rotation.
+// An empty entry is refused: it is almost always an unset environment
+// variable, and skipping it would leave old DEKs unreadable without a word.
 func NewEncryptor(masterKeyHex string, previousKeysHex ...string) (*Encryptor, error) {
 	if masterKeyHex == "" {
 		return nil, ErrEncryptionDisabled
@@ -87,7 +90,7 @@ func NewEncryptor(masterKeyHex string, previousKeysHex ...string) (*Encryptor, e
 	}
 	for i, h := range previousKeysHex {
 		if h == "" {
-			continue
+			return nil, fmt.Errorf("previous master key %d: %w", i, ErrEmptyPreviousKey)
 		}
 		prev, gcm, err := parseKEK(h)
 		if err != nil {

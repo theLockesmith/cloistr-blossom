@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"net/http"
@@ -40,6 +41,10 @@ func pinBlob(
 		// Pin the blob
 		pin, err := services.IPFS().PinBlob(ctx.Request.Context(), hash, name)
 		if err != nil {
+			if errors.Is(err, core.ErrBlobServerEncrypted) {
+				clerrors.Conflict(clerrors.CodeResourceConflict, "blob is stored with server-side encryption and cannot be pinned to IPFS").Abort(ctx)
+				return
+			}
 			if err == core.ErrIPFSNotConfigured {
 				clerrors.ServiceUnavailable(clerrors.CodeServiceUnavailable, "IPFS pinning is not configured", 0).Abort(ctx)
 				return

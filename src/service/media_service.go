@@ -17,6 +17,7 @@ import (
 )
 
 type mediaService struct {
+	blobs     core.BlobStorage
 	storage   storage.StorageBackend
 	processor *media.ImageProcessor
 	cache     cache.Cache
@@ -42,6 +43,7 @@ func DefaultMediaConfig() MediaConfig {
 
 // NewMediaService creates a new media service.
 func NewMediaService(
+	blobs core.BlobStorage,
 	storageBackend storage.StorageBackend,
 	appCache cache.Cache,
 	conf MediaConfig,
@@ -52,6 +54,7 @@ func NewMediaService(
 	processor.WebPQuality = conf.WebPQuality
 
 	return &mediaService{
+		blobs:     blobs,
 		storage:   storageBackend,
 		processor: processor,
 		cache:     appCache,
@@ -130,15 +133,21 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 		}
 	}
 
-	// Get original from storage
-	reader, err := s.storage.Get(ctx, hash)
-	if err != nil {
-		return nil, fmt.Errorf("get blob from storage: %w", err)
+	// Get the original through the blob service, which decrypts a
+	// server-encrypted blob; the storage object itself is ciphertext.
+	if s.blobs == nil {
+		return nil, fmt.Errorf("get blob %s: blob service unavailable", hash)
 	}
-	defer reader.Close()
+	original, err := s.blobs.GetFromHash(ctx, hash)
+	if err != nil {
+		return nil, fmt.Errorf("get blob: %w", err)
+	}
+	if len(original.Blob) == 0 && original.Size > 0 {
+		return nil, fmt.Errorf("get blob %s: content unavailable", hash)
+	}
 
 	// Generate thumbnail
-	result, err := s.processor.Process(reader, media.ProcessOptions{
+	result, err := s.processor.Process(bytes.NewReader(original.Blob), media.ProcessOptions{
 		Width:  width,
 		Height: height,
 		Crop:   true,

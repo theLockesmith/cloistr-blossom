@@ -27,6 +27,7 @@ const (
 )
 
 type videoService struct {
+	blobs        core.BlobStorage
 	storage      storage.StorageBackend
 	cache        cache.Cache
 	workDir      string
@@ -50,6 +51,7 @@ type VideoConfig struct {
 
 // NewVideoService creates a new video transcoding service.
 func NewVideoService(
+	blobs core.BlobStorage,
 	storageBackend storage.StorageBackend,
 	appCache cache.Cache,
 	conf VideoConfig,
@@ -83,6 +85,7 @@ func NewVideoService(
 	encoder := detectEncoder(ffmpegPath, conf.HWAccel, codec, log)
 
 	svc := &videoService{
+		blobs:        blobs,
 		storage:    storageBackend,
 		cache:      appCache,
 		workDir:    workDir,
@@ -291,6 +294,11 @@ func (s *videoService) IsFFmpegAvailable() bool {
 
 // StartTranscode starts a transcoding job for a blob.
 func (s *videoService) StartTranscode(ctx context.Context, blobHash string, qualities []core.VideoQuality) (*core.TranscodeJob, error) {
+	// The original is read from storage, which for a server-encrypted blob is
+	// ciphertext; decrypting it would leave plaintext segments at rest.
+	if err := refuseServerEncrypted(ctx, s.blobs, blobHash); err != nil {
+		return nil, err
+	}
 	if !s.IsFFmpegAvailable() {
 		return nil, core.ErrFFmpegNotFound
 	}

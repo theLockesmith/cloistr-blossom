@@ -711,7 +711,7 @@ expiration:
 
 Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypted_dek` wrapped under the master key. Rotating the master key rewraps those DEKs; the stored blob bytes are not touched.
 
-**Guards.** The server refuses to start when `encryption.enabled` is true and `master_key` is empty (an unset `ENCRYPTION_MASTER_KEY` expands to empty), when server-encrypted blobs exist and no key is configured, or when the configured keys open none of the 20 newest server-encrypted DEKs. A download of a blob this server cannot decrypt answers 500 `DOWNLOAD_FAILED`; it never serves the stored ciphertext.
+**Guards.** The server refuses to start when `encryption.enabled` is true and `master_key` is empty (an unset `ENCRYPTION_MASTER_KEY` expands to empty), when a `previous_master_keys` entry is empty, when server-encrypted blobs exist and no key is configured, or when the configured keys open none of the 20 newest server-encrypted DEKs. A download of a blob this server cannot decrypt answers 500 `DOWNLOAD_FAILED`; it never serves the stored ciphertext. Nothing else hands out a server-encrypted blob's stored object either: CDN redirects serve such blobs directly instead, thumbnails decrypt first, and torrent, IPFS pinning and video transcoding refuse them (409).
 
 **Procedure** (two replicas, no failed downloads at any point):
 
@@ -724,7 +724,7 @@ Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypte
    blossom-rewrap-keys            # expect 0 under a previous key, no FAILED lines
    ```
    It reads the pod's `config.yml`, takes no key on the command line and prints none, and exits 1 if any DEK opens with no configured key (listed as `FAILED`) or changed during the run (`CHANGED`, rerun to pick it up). Each new wrap is checked under the new key before it is written, and a rerun skips DEKs already under the new key.
-4. Remove `ENCRYPTION_MASTER_KEY_PREVIOUS` and `previous_master_keys`, and roll out. The startup check confirms the new key opens the newest DEKs.
+4. Only after the last dry run in step 3 is clean (0 under a previous key, no `FAILED`, exit 0), archive the old key somewhere offline, then remove `ENCRYPTION_MASTER_KEY_PREVIOUS` and the `previous_master_keys` entry together and roll out. The startup check samples only the 20 newest DEKs, so it cannot tell you an older blob was missed: the dry run is the proof, and the archived key is the way back if it was wrong. `previous_master_keys` must not stay in the config with an empty value: an empty entry refuses to start.
 
 Skipping step 1 also works, but while step 2 rolls out, pods still on the old key answer 500 for blobs uploaded to pods already on the new key.
 

@@ -197,12 +197,12 @@ func New(
 		)
 	}
 
-	mediaService, err := NewMediaService(storageBackend, appCache, DefaultMediaConfig(), log)
+	mediaService, err := NewMediaService(blobService, storageBackend, appCache, DefaultMediaConfig(), log)
 	if err != nil {
 		log.Fatal(err.Error())
 	}
 
-	videoService, err := NewVideoService(storageBackend, appCache, VideoConfig{
+	videoService, err := NewVideoService(blobService, storageBackend, appCache, VideoConfig{
 		WorkDir:    conf.Transcoding.WorkDir,
 		FFmpegPath: conf.Transcoding.FFmpegPath,
 		CDNBaseUrl: conf.CdnUrl,
@@ -225,12 +225,12 @@ func New(
 		log.Fatal(err.Error())
 	}
 
-	ipfsService, err := NewIPFSService(storageBackend, appCache, &conf.IPFS, log)
+	ipfsService, err := NewIPFSService(blobService, storageBackend, appCache, &conf.IPFS, log)
 	if err != nil {
 		log.Fatal(err.Error())
 	}
 
-	torrentService := NewTorrentService(storageBackend, appCache, log)
+	torrentService := NewTorrentService(blobService, storageBackend, appCache, log)
 
 	var chunkedUploadService core.ChunkedUploadService
 	if conf.ChunkedUpload.Enabled {

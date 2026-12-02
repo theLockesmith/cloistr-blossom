@@ -35,6 +35,7 @@ func setupTorrentTest(t *testing.T) (*torrentService, string, func()) {
 	log, _ := zap.NewDevelopment()
 
 	svc := &torrentService{
+		blobs:   plaintextBlobs{},
 		storage: localStorage,
 		cache:   memCache,
 		log:     log,
@@ -644,7 +645,7 @@ func TestNewTorrentService(t *testing.T) {
 	memCache := cache.NewMemoryCache(10 * 1024 * 1024)
 	log, _ := zap.NewDevelopment()
 
-	svc := NewTorrentService(localStorage, memCache, log)
+	svc := NewTorrentService(plaintextBlobs{}, localStorage, memCache, log)
 	require.NotNil(t, svc)
 
 	// Verify it's the right type
@@ -857,6 +858,7 @@ func TestGenerateTorrent_BlobReadError(t *testing.T) {
 	require.NoError(t, err)
 
 	svc := &torrentService{
+		blobs:   plaintextBlobs{},
 		storage: localStorage,
 		cache:   memCache,
 		log:     log,
