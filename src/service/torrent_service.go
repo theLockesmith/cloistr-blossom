@@ -40,6 +40,7 @@ var defaultDHTNodes = []string{
 }
 
 type torrentService struct {
+	blobs   core.BlobStorage
 	storage storage.StorageBackend
 	cache   cache.Cache
 	log     *zap.Logger
@@ -53,11 +54,13 @@ type TorrentServiceConfig struct {
 
 // NewTorrentService creates a new torrent generation service.
 func NewTorrentService(
+	blobs core.BlobStorage,
 	storageBackend storage.StorageBackend,
 	appCache cache.Cache,
 	log *zap.Logger,
 ) core.TorrentService {
 	return &torrentService{
+		blobs:   blobs,
 		storage: storageBackend,
 		cache:   appCache,
 		log:     log,
@@ -67,6 +70,9 @@ func NewTorrentService(
 // GenerateTorrent creates a .torrent file for a blob.
 func (s *torrentService) GenerateTorrent(ctx context.Context, blobHash string, config *core.TorrentConfig) (*core.TorrentInfo, []byte, error) {
 	// Get blob size first to determine piece length
+	if err := refuseServerEncrypted(ctx, s.blobs, blobHash); err != nil {
+		return nil, nil, err
+	}
 	totalSize, err := s.storage.Size(ctx, blobHash)
 	if err != nil {
 		return nil, nil, fmt.Errorf("blob not found: %w", err)

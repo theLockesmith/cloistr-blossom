@@ -27,6 +27,7 @@ const (
 )
 
 type ipfsService struct {
+	blobs      core.BlobStorage
 	storage    storage.StorageBackend
 	cache      cache.Cache
 	client     *pinclient.Client
@@ -38,12 +39,14 @@ type ipfsService struct {
 
 // NewIPFSService creates a new IPFS pinning service.
 func NewIPFSService(
+	blobs core.BlobStorage,
 	storageBackend storage.StorageBackend,
 	appCache cache.Cache,
 	conf *config.IPFSConfig,
 	log *zap.Logger,
 ) (core.IPFSService, error) {
 	svc := &ipfsService{
+		blobs:      blobs,
 		storage:    storageBackend,
 		cache:      appCache,
 		gatewayURL: conf.GatewayURL,
@@ -78,6 +81,10 @@ func (s *ipfsService) IsConfigured() bool {
 func (s *ipfsService) PinBlob(ctx context.Context, blobHash string, name string) (*core.IPFSPin, error) {
 	if !s.configured {
 		return nil, core.ErrIPFSNotConfigured
+	}
+
+	if err := refuseServerEncrypted(ctx, s.blobs, blobHash); err != nil {
+		return nil, err
 	}
 
 	// Check if already pinned

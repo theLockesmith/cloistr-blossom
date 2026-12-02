@@ -30,7 +30,7 @@ func TestIPFSServiceNotConfigured(t *testing.T) {
 		Enabled: false,
 	}
 
-	svc, err := NewIPFSService(localStorage, memCache, conf, log)
+	svc, err := NewIPFSService(nil, localStorage, memCache, conf, log)
 	require.NoError(t, err)
 
 	// Should not be configured
@@ -72,7 +72,7 @@ func TestIPFSServiceMissingCredentials(t *testing.T) {
 		BearerToken: "", // Missing
 	}
 
-	svc, err := NewIPFSService(localStorage, memCache, conf, log)
+	svc, err := NewIPFSService(nil, localStorage, memCache, conf, log)
 	require.NoError(t, err)
 
 	// Should not be configured without credentials
@@ -98,7 +98,7 @@ func TestIPFSServiceGatewayURL(t *testing.T) {
 		GatewayURL:  "https://gateway.pinata.cloud/ipfs/",
 	}
 
-	svc, err := NewIPFSService(localStorage, memCache, conf, log)
+	svc, err := NewIPFSService(nil, localStorage, memCache, conf, log)
 	require.NoError(t, err)
 
 	// Should be configured
@@ -128,7 +128,7 @@ func TestIPFSServiceGatewayURLTrailingSlash(t *testing.T) {
 		GatewayURL:  "https://ipfs.io/ipfs", // No trailing slash
 	}
 
-	svc, err := NewIPFSService(localStorage, memCache, conf, log)
+	svc, err := NewIPFSService(nil, localStorage, memCache, conf, log)
 	require.NoError(t, err)
 
 	// Gateway URL should still be correct

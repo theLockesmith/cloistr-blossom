@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"net/http"
@@ -91,6 +92,10 @@ func generateTorrent(
 
 		info, torrentBytes, err := services.Torrent().GenerateTorrent(ctx.Request.Context(), hash, config)
 		if err != nil {
+			if errors.Is(err, core.ErrBlobServerEncrypted) {
+				clerrors.Conflict(clerrors.CodeResourceConflict, "blob is stored with server-side encryption and cannot be seeded as a torrent").Abort(ctx)
+				return
+			}
 			if err == core.ErrTorrentNotFound {
 				clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
 				return
