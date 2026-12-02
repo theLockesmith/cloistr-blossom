@@ -89,7 +89,11 @@ type CacheConfig struct {
 type EncryptionConfig struct {
 	Enabled   bool   `yaml:"enabled"`    // Enable server-side encryption at rest
 	MasterKey string `yaml:"master_key"` // 32-byte hex-encoded master key (KEK)
-	// If MasterKey is empty, one will be auto-generated on first run
+	// PreviousMasterKeys are retired master keys, kept during a key rotation.
+	// They only unwrap DEKs, never wrap new ones; empty entries are skipped.
+	// Remove them once cmd/rewrap-keys reports nothing left under them.
+	PreviousMasterKeys []string `yaml:"previous_master_keys"`
+	// The server refuses to start if Enabled is set and MasterKey is empty.
 	// WARNING: Losing the master key means losing access to all encrypted data
 }
 

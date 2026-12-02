@@ -208,8 +208,14 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 		}
 	}
 
-	// Decrypt if server-side encrypted
-	if dbBlob.EncryptionMode == "server" && r.encryptor != nil && r.encryptor.IsEnabled() {
+	// Decrypt if server-side encrypted. Without a key the stored bytes are
+	// ciphertext, so refuse rather than serve them as the blob.
+	if dbBlob.EncryptionMode == "server" && !r.IsEncryptionEnabled() {
+		r.log.Error("server-side encrypted blob requested but no master key is configured",
+			zap.String("hash", sha256))
+		return nil, fmt.Errorf("blob %s: %w", sha256, encryption.ErrKeyUnavailable)
+	}
+	if dbBlob.EncryptionMode == "server" {
 		encryptedBlob := &encryption.EncryptedBlob{
 			Ciphertext:     blob.Blob,
 			EncryptedDEK:   dbBlob.EncryptedDek.String,
@@ -220,7 +226,7 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 		decrypted, err := r.encryptor.Decrypt(encryptedBlob)
 		if err != nil {
 			r.log.Error("failed to decrypt blob", zap.String("hash", sha256), zap.Error(err))
-			return nil, err
+			return nil, fmt.Errorf("blob %s: %w", sha256, err)
 		}
 		blob.Blob = decrypted
 

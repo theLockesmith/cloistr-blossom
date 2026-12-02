@@ -13,6 +13,7 @@
 package encryption
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -37,17 +38,21 @@ const (
 
 // EncryptedBlob contains an encrypted blob and its metadata.
 type EncryptedBlob struct {
-	Ciphertext      []byte // Encrypted blob data
-	EncryptedDEK    string // Base64-encoded DEK encrypted with KEK
-	Nonce           string // Base64-encoded 12-byte nonce
-	OriginalSize    int64  // Size before encryption
-	EncryptionMode  EncryptionMode
+	Ciphertext     []byte // Encrypted blob data
+	EncryptedDEK   string // Base64-encoded DEK encrypted with KEK
+	Nonce          string // Base64-encoded 12-byte nonce
+	OriginalSize   int64  // Size before encryption
+	EncryptionMode EncryptionMode
 }
 
 // Encryptor handles blob encryption and decryption.
 type Encryptor struct {
-	kek    []byte        // Key Encryption Key (master key)
-	kekGCM cipher.AEAD   // GCM cipher for encrypting DEKs
+	kek    []byte      // Key Encryption Key (master key)
+	kekGCM cipher.AEAD // GCM cipher for encrypting DEKs
+	// previous holds retired master keys. They only unwrap DEKs, never wrap
+	// them, so blobs stored before a key rotation stay readable until their
+	// DEKs are rewrapped under the current key.
+	previous []cipher.AEAD
 }
 
 var (
@@ -55,38 +60,62 @@ var (
 	ErrInvalidHexKey      = errors.New("key must be valid hex-encoded 32 bytes")
 	ErrDecryptionFailed   = errors.New("decryption failed: invalid ciphertext or key")
 	ErrEncryptionDisabled = errors.New("encryption is not enabled")
+	// ErrKeyUnavailable means a blob is stored with server-side encryption
+	// but this server has no master key to decrypt it with.
+	ErrKeyUnavailable = errors.New("blob is server-side encrypted but no master key is configured")
 )
 
 // NewEncryptor creates a new Encryptor with the given master key.
-// The key should be 32 bytes (256 bits) hex-encoded.
-func NewEncryptor(masterKeyHex string) (*Encryptor, error) {
+// The key should be 32 bytes (256 bits) hex-encoded. previousKeysHex are
+// retired master keys, used only to unwrap DEKs wrapped before a rotation;
+// empty entries are skipped.
+func NewEncryptor(masterKeyHex string, previousKeysHex ...string) (*Encryptor, error) {
 	if masterKeyHex == "" {
 		return nil, ErrEncryptionDisabled
 	}
 
-	kek, err := hex.DecodeString(masterKeyHex)
+	kek, kekGCM, err := parseKEK(masterKeyHex)
 	if err != nil {
-		return nil, ErrInvalidHexKey
+		return nil, err
+	}
+
+	e := &Encryptor{
+		kek:    kek,
+		kekGCM: kekGCM,
+	}
+	for i, h := range previousKeysHex {
+		if h == "" {
+			continue
+		}
+		_, gcm, err := parseKEK(h)
+		if err != nil {
+			return nil, fmt.Errorf("previous master key %d: %w", i, err)
+		}
+		e.previous = append(e.previous, gcm)
+	}
+	return e, nil
+}
+
+func parseKEK(keyHex string) ([]byte, cipher.AEAD, error) {
+	kek, err := hex.DecodeString(keyHex)
+	if err != nil {
+		return nil, nil, ErrInvalidHexKey
 	}
 
 	if len(kek) != 32 {
-		return nil, ErrInvalidKeyLength
+		return nil, nil, ErrInvalidKeyLength
 	}
 
 	block, err := aes.NewCipher(kek)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create AES cipher: %w", err)
+		return nil, nil, fmt.Errorf("failed to create AES cipher: %w", err)
 	}
 
 	kekGCM, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create GCM cipher: %w", err)
+		return nil, nil, fmt.Errorf("failed to create GCM cipher: %w", err)
 	}
-
-	return &Encryptor{
-		kek:    kek,
-		kekGCM: kekGCM,
-	}, nil
+	return kek, kekGCM, nil
 }
 
 // GenerateMasterKey generates a new random 32-byte master key and returns it hex-encoded.
@@ -127,18 +156,14 @@ func (e *Encryptor) Encrypt(plaintext []byte) (*EncryptedBlob, error) {
 	// Encrypt the data
 	ciphertext := dataGCM.Seal(nil, dataNonce, plaintext, nil)
 
-	// Encrypt the DEK with the KEK
-	kekNonce := make([]byte, e.kekGCM.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, kekNonce); err != nil {
-		return nil, fmt.Errorf("failed to generate KEK nonce: %w", err)
+	encryptedDEK, err := e.wrapDEK(dek)
+	if err != nil {
+		return nil, err
 	}
-
-	// The encrypted DEK includes both the nonce and the encrypted key
-	encryptedDEK := e.kekGCM.Seal(kekNonce, kekNonce, dek, nil)
 
 	return &EncryptedBlob{
 		Ciphertext:     ciphertext,
-		EncryptedDEK:   base64.StdEncoding.EncodeToString(encryptedDEK),
+		EncryptedDEK:   encryptedDEK,
 		Nonce:          base64.StdEncoding.EncodeToString(dataNonce),
 		OriginalSize:   int64(len(plaintext)),
 		EncryptionMode: ModeServer,
@@ -157,24 +182,9 @@ func (e *Encryptor) Decrypt(encrypted *EncryptedBlob) ([]byte, error) {
 		return encrypted.Ciphertext, nil
 	}
 
-	// Decode the encrypted DEK
-	encryptedDEK, err := base64.StdEncoding.DecodeString(encrypted.EncryptedDEK)
+	dek, _, err := e.UnwrapDEK(encrypted.EncryptedDEK)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode encrypted DEK: %w", err)
-	}
-
-	// The encrypted DEK contains: nonce (12 bytes) + encrypted key + auth tag
-	if len(encryptedDEK) < e.kekGCM.NonceSize() {
-		return nil, ErrDecryptionFailed
-	}
-
-	kekNonce := encryptedDEK[:e.kekGCM.NonceSize()]
-	encryptedKey := encryptedDEK[e.kekGCM.NonceSize():]
-
-	// Decrypt the DEK
-	dek, err := e.kekGCM.Open(nil, kekNonce, encryptedKey, nil)
-	if err != nil {
-		return nil, ErrDecryptionFailed
+		return nil, err
 	}
 
 	// Create cipher for data decryption
@@ -206,6 +216,64 @@ func (e *Encryptor) Decrypt(encrypted *EncryptedBlob) ([]byte, error) {
 	}
 
 	return plaintext, nil
+}
+
+// wrapDEK encrypts dek under the current master key. The result is base64 of
+// nonce (12 bytes) + encrypted key + auth tag.
+func (e *Encryptor) wrapDEK(dek []byte) (string, error) {
+	kekNonce := make([]byte, e.kekGCM.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, kekNonce); err != nil {
+		return "", fmt.Errorf("failed to generate KEK nonce: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(e.kekGCM.Seal(kekNonce, kekNonce, dek, nil)), nil
+}
+
+// UnwrapDEK decrypts a wrapped DEK, trying the current master key first and
+// then each previous key. keyIndex is 0 for the current key and i+1 for the
+// i-th previous key. It fails with ErrDecryptionFailed if no key opens it.
+func (e *Encryptor) UnwrapDEK(encryptedDEKb64 string) (dek []byte, keyIndex int, err error) {
+	encryptedDEK, err := base64.StdEncoding.DecodeString(encryptedDEKb64)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to decode encrypted DEK: %w", err)
+	}
+	for i, gcm := range append([]cipher.AEAD{e.kekGCM}, e.previous...) {
+		if len(encryptedDEK) < gcm.NonceSize() {
+			return nil, 0, ErrDecryptionFailed
+		}
+		dek, err := gcm.Open(nil, encryptedDEK[:gcm.NonceSize()], encryptedDEK[gcm.NonceSize():], nil)
+		if err == nil {
+			return dek, i, nil
+		}
+	}
+	return nil, 0, ErrDecryptionFailed
+}
+
+// RewrapDEK moves a wrapped DEK onto the current master key. A DEK already
+// under the current key comes back unchanged with rewrapped false. The new
+// wrap is unwrapped again and compared before it is returned, so a caller
+// never stores a wrap the current key cannot open.
+func (e *Encryptor) RewrapDEK(encryptedDEKb64 string) (newDEKb64 string, rewrapped bool, err error) {
+	dek, keyIndex, err := e.UnwrapDEK(encryptedDEKb64)
+	if err != nil {
+		return "", false, err
+	}
+	if keyIndex == 0 {
+		return encryptedDEKb64, false, nil
+	}
+	newDEKb64, err = e.wrapDEK(dek)
+	if err != nil {
+		return "", false, err
+	}
+	check, checkIndex, err := e.UnwrapDEK(newDEKb64)
+	if err != nil || checkIndex != 0 || !bytes.Equal(check, dek) {
+		return "", false, fmt.Errorf("rewrapped DEK failed its check under the current key")
+	}
+	return newDEKb64, true, nil
+}
+
+// HasPreviousKeys reports whether retired master keys are configured.
+func (e *Encryptor) HasPreviousKeys() bool {
+	return e != nil && len(e.previous) > 0
 }
 
 // IsEnabled returns true if the encryptor is configured and enabled.

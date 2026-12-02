@@ -67,13 +67,17 @@ func New(
 	// Initialize encryption if configured
 	var encryptor *encryption.Encryptor
 	if conf.Encryption.Enabled && conf.Encryption.MasterKey != "" {
-		encryptor, err = encryption.NewEncryptor(conf.Encryption.MasterKey)
+		encryptor, err = encryption.NewEncryptor(conf.Encryption.MasterKey, conf.Encryption.PreviousMasterKeys...)
 		if err != nil {
 			log.Fatal("failed to initialize encryption", zap.Error(err))
 		}
-		log.Info("server-side encryption enabled")
+		log.Info("server-side encryption enabled",
+			zap.Bool("previous_keys", encryptor.HasPreviousKeys()))
 	} else {
 		log.Info("server-side encryption disabled")
+	}
+	if err := CheckEncryptionKeys(ctx, database, conf.Encryption.Enabled, conf.Encryption.MasterKey, encryptor, log); err != nil {
+		log.Fatal("refusing to start: encryption keys do not fit the stored blobs", zap.Error(err))
 	}
 
 	blobService, err := NewBlobService(

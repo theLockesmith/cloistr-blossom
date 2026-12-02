@@ -35,6 +35,37 @@ func NewDB(
 
 // NewDBWithConfig creates a new database connection with the given configuration.
 func NewDBWithConfig(cfg DBConfig, migrationsPath string) (*sql.DB, error) {
+	dbi, dialect, err := open(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// Run migrations based on dialect
+	migrationDir := migrationsPath
+	if dialect == "postgres" {
+		migrationDir = migrationsPath + "/postgres"
+	}
+
+	migrations := &migrate.FileMigrationSource{
+		Dir: migrationDir,
+	}
+	_, err = migrate.Exec(dbi, dialect, migrations, migrate.Up)
+	if err != nil {
+		dbi.Close()
+		return nil, fmt.Errorf("run migrations: %w", err)
+	}
+
+	return dbi, nil
+}
+
+// OpenDBWithConfig opens a database connection without running migrations,
+// for tools that run beside a live server and must not change its schema.
+func OpenDBWithConfig(cfg DBConfig) (*sql.DB, error) {
+	dbi, _, err := open(cfg)
+	return dbi, err
+}
+
+func open(cfg DBConfig) (*sql.DB, string, error) {
 	var dbi *sql.DB
 	var err error
 	var dialect string
@@ -54,34 +85,18 @@ func NewDBWithConfig(cfg DBConfig, migrationsPath string) (*sql.DB, error) {
 	case "sqlite", "":
 		if dir := filepath.Dir(cfg.DSN); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0755); err != nil {
-				return nil, fmt.Errorf("create database directory: %w", err)
+				return nil, "", fmt.Errorf("create database directory: %w", err)
 			}
 		}
 		dbi, err = sql.Open(sqliteDriverName, cfg.DSN)
 		dialect = "sqlite3"
 
 	default:
-		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
+		return nil, "", fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
+		return nil, "", fmt.Errorf("open database: %w", err)
 	}
-
-	// Run migrations based on dialect
-	migrationDir := migrationsPath
-	if dialect == "postgres" {
-		migrationDir = migrationsPath + "/postgres"
-	}
-
-	migrations := &migrate.FileMigrationSource{
-		Dir: migrationDir,
-	}
-	_, err = migrate.Exec(dbi, dialect, migrations, migrate.Up)
-	if err != nil {
-		dbi.Close()
-		return nil, fmt.Errorf("run migrations: %w", err)
-	}
-
-	return dbi, nil
+	return dbi, dialect, nil
 }
