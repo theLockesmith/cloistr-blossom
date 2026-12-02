@@ -181,3 +181,66 @@ func TestRecovery_AbortedRequestIsLoggedWithAccessFields(t *testing.T) {
 	}
 	assert.EqualValues(t, http.StatusOK, fields["status"])
 }
+
+// slotBatch finishes each download at once, except the hash "abort", whose
+// archive fails mid-stream.
+type slotBatch struct{ core.BatchService }
+
+func (slotBatch) Download(_ context.Context, req *core.BatchDownloadRequest) (io.ReadCloser, *core.BatchDownloadResponse, error) {
+	body := io.Reader(strings.NewReader("zip"))
+	if req.Hashes[0] == "abort" {
+		body = io.MultiReader(bytes.NewReader(bytes.Repeat([]byte("p"), 64<<10)), errReader{})
+	}
+	return io.NopCloser(body), &core.BatchDownloadResponse{Filename: "b.zip", ContentType: "application/zip"}, nil
+}
+
+// Slots must come back when a download ends, aborted or not; otherwise the
+// pool fills up for good after a handful of requests. More sequential
+// requests than either cap, from one address and from many, must all get in.
+func TestBatchPools_SlotsComeBackAfterEachDownload(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(recoveryMiddleware(zap.NewNop()))
+	RegisterBatchRoutes(r, NewBatchController(slotBatch{}, nil, nil), zap.NewNop())
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	download := func(ip, hash string) (int, error) {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/batch/download", strings.NewReader(`{"hashes":["`+hash+`"]}`))
+		require.NoError(t, err)
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		return resp.StatusCode, err
+	}
+
+	n := maxConcurrentBatchDownloads + 2
+	for _, tc := range []struct {
+		name string
+		ip   func(i int) string
+	}{
+		{"one address", func(int) string { return "203.0.113.50" }},
+		{"many addresses", func(i int) string { return fmt.Sprintf("198.51.100.%d", 10+i) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := 0; i < n; i++ {
+				hash := "ok"
+				if i%3 == 1 {
+					hash = "abort"
+				}
+				code, err := download(tc.ip(i), hash)
+				require.NotEqual(t, http.StatusServiceUnavailable, code, "request %d refused: a slot was never given back", i)
+				if hash == "abort" {
+					require.Error(t, err, "request %d was meant to abort mid-stream", i)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, http.StatusOK, code)
+				}
+			}
+		})
+	}
+}
