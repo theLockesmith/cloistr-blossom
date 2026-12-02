@@ -243,11 +243,27 @@ func BandwidthLimitMiddleware(
 			}
 		}
 
+		// A batch download's size is only known once it is sent, so refuse it
+		// up front when the address is already over its download budget, and
+		// charge what it sent afterwards.
+		batchDownload := c.Request.Method == http.MethodPost && classifyRequest(c) == "download"
+		if batchDownload {
+			if allowed, _, resetAt := limiter.AllowBytes(c.Request.Context(), "download:"+key, 0, downloadLimitBytes, window); !allowed {
+				retryAfter := int(time.Until(resetAt).Seconds())
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				metrics.RateLimitedTotal.WithLabelValues("bandwidth_download").Inc()
+				clerrors.TooManyRequests(clerrors.CodeRateLimitExceeded, "bandwidth limit exceeded, please try again later", retryAfter).Abort(c)
+				return
+			}
+		}
+
 		// Process request
 		c.Next()
 
 		// For downloads, track bytes after response (for metrics only - can't block after)
-		if c.Request.Method == "GET" {
+		if c.Request.Method == "GET" || batchDownload {
 			bytesWritten := int64(c.Writer.Size())
 			if bytesWritten > 0 {
 				// Just track, don't block (response already sent)

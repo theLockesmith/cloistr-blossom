@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"go.uber.org/zap"
 	"log"
 	"time"
 
@@ -101,7 +102,9 @@ func main() {
 		appCache,
 		logger,
 	)
-	api.Run(conf.ApiAddr)
+	if err := ginApi.NewHTTPServer(conf.ApiAddr, api).ListenAndServe(); err != nil {
+		logger.Fatal("http server stopped", zap.Error(err))
+	}
 }
 
 // updateMetricsPeriodically updates Prometheus gauges with current stats

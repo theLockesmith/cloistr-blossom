@@ -50,6 +50,9 @@ func (h *WebSocketHandler) wsConnect() gin.HandlerFunc {
 			h.log.Error("websocket upgrade failed", zap.Error(err))
 			return
 		}
+		// The server's read and write timeouts stay set on a hijacked
+		// connection; a feed is meant to stay open, and pings detect a dead peer.
+		_ = conn.SetDeadline(time.Time{})
 
 		h.log.Info("websocket connection established",
 			zap.String("pubkey", pubkey),

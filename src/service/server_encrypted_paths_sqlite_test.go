@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -129,4 +130,84 @@ func TestStartTranscode_RefusesServerEncryptedBlob(t *testing.T) {
 
 	_, err = video.StartTranscode(context.Background(), hash, nil)
 	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
+}
+
+// recordingCache remembers every key it was asked to store.
+type recordingCache struct {
+	sets []string
+}
+
+func (c *recordingCache) Get(context.Context, string) ([]byte, bool) { return nil, false }
+func (c *recordingCache) Set(_ context.Context, key string, _ []byte, _ time.Duration) error {
+	c.sets = append(c.sets, key)
+	return nil
+}
+func (c *recordingCache) Delete(context.Context, string) error { return nil }
+func (c *recordingCache) Close() error                          { return nil }
+
+// A thumbnail of a server-encrypted image is a plaintext derivative; caching
+// it in the shared cache would undo encryption at rest for it.
+func TestGetThumbnail_ServerEncryptedLeavesNothingInCache(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e05"
+	blobs, store := serverEncryptedFixture(t, hash, testPNG(t))
+	rc := &recordingCache{}
+	media, err := NewMediaService(blobs, store, rc, DefaultMediaConfig(), zap.NewNop())
+	require.NoError(t, err)
+
+	_, err = media.GetThumbnail(context.Background(), hash, 16, 16)
+	require.NoError(t, err)
+	require.Empty(t, rc.sets, "cached a plaintext thumbnail of a server-encrypted image")
+}
+
+// The guard must sit where the raw object is read, not only in the public
+// entry points, so a new caller cannot skip it.
+func TestTorrentPieces_RefuseServerEncryptedAtTheRead(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e06"
+	blobs, store := serverEncryptedFixture(t, hash, []byte("encrypted at rest"))
+	svc := &torrentService{blobs: blobs, storage: store, log: zap.NewNop()}
+
+	_, _, err := svc.generatePiecesStreaming(context.Background(), hash, 16*1024)
+	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
+}
+
+func TestOpenRawObject_RefusesServerEncrypted(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e07"
+	blobs, store := serverEncryptedFixture(t, hash, []byte("encrypted at rest"))
+	_, err := openRawObject(context.Background(), blobs, store, hash)
+	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
+}
+
+// contentlessBlobs fails a test that loads (and decrypts) a whole blob.
+type contentlessBlobs struct {
+	core.BlobStorage
+	t *testing.T
+}
+
+func (b contentlessBlobs) GetFromHash(context.Context, string) (*core.Blob, error) {
+	b.t.Error("batch status loaded a whole blob to report its metadata")
+	return nil, core.ErrBlobNotFound
+}
+
+func TestBatchStatus_ReadsMetadataOnly(t *testing.T) {
+	const hash = "0000000000000000000000000000000000000000000000000000000000000e08"
+	blobs, store := serverEncryptedFixture(t, hash, []byte("twelve bytes"))
+	svc, err := NewBatchService(contentlessBlobs{blobs, t}, store, nil, nil, nil, core.DefaultBatchConfig(), "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+
+	resp, err := svc.Status(context.Background(), &core.BatchStatusRequest{Hashes: []string{hash}})
+	require.NoError(t, err)
+	require.True(t, resp.Items[0].Exists)
+	require.Equal(t, int64(len("twelve bytes")), resp.Items[0].Size)
+}
+
+func TestBatchStatus_CapsHashCount(t *testing.T) {
+	blobs, store := serverEncryptedFixture(t, "0000000000000000000000000000000000000000000000000000000000000e09", []byte("x"))
+	svc, err := NewBatchService(blobs, store, nil, nil, nil, core.DefaultBatchConfig(), "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+	hashes := make([]string, core.DefaultBatchConfig().MaxDownloadFiles+1)
+	for i := range hashes {
+		hashes[i] = fmt.Sprintf("%064x", i)
+	}
+	_, err = svc.Status(context.Background(), &core.BatchStatusRequest{Hashes: hashes})
+	require.ErrorIs(t, err, core.ErrBatchTooManyFiles)
 }

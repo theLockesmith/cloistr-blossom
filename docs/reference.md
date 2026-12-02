@@ -451,7 +451,7 @@ HEAD, PATCH and DELETE take the same signed upload token as the creating POST an
 | POST | `/batch/status` | No | Check multiple statuses |
 | GET | `/batch/jobs/:job_id` | No | Get job status |
 
-**Batch download:** no auth, since every blob is already public by hash through `GET /:hash`. Repeated hashes are fetched once; at most 100 distinct blobs and 500 MB of content per request (400 and 413 otherwise, checked before anything is sent); the archive is streamed, so there is no `Content-Length`, and a blob that fails mid-stream ends the archive truncated. It counts against the per-address download request limit.
+**Batch download:** no auth, since every blob is already public by hash through `GET /:hash`. Repeated hashes are fetched once; at most 100 distinct blobs and 500 MB of content per request (400 and 413 otherwise, checked before anything is sent); the archive is streamed, so there is no `Content-Length`, and a blob that fails mid-stream ends the archive truncated. It counts against the per-address download request limit, and its bytes are charged to the per-address download bandwidth budget; an address already over that budget gets 429 before the archive is built. A failure mid-stream aborts the connection, so a cut archive never arrives as a complete 200. Batch JSON bodies are capped at 1 MB (413), `/batch/status` takes at most 100 distinct hashes and reads metadata only, and at most 8 batch requests run at once per process (503 with `Retry-After` beyond that).
 
 **Limits:** 50 upload, 100 download/delete, 500MB total upload
 
@@ -727,6 +727,10 @@ Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypte
 4. Only after the last dry run in step 3 is clean (0 under a previous key, no `FAILED`, exit 0), archive the old key somewhere offline, then remove `ENCRYPTION_MASTER_KEY_PREVIOUS` and the `previous_master_keys` entry together and roll out. The startup check samples only the 20 newest DEKs, so it cannot tell you an older blob was missed: the dry run is the proof, and the archived key is the way back if it was wrong. `previous_master_keys` must not stay in the config with an empty value: an empty entry refuses to start.
 
 Skipping step 1 also works, but while step 2 rolls out, pods still on the old key answer 500 for blobs uploaded to pods already on the new key.
+
+**Keep the bucket private.** With encryption on, the storage object of a server-encrypted blob is its ciphertext, named by its hash. Blossom never hands those objects out (CDN redirects, presigned URLs and public URLs are skipped for such blobs), but a bucket that is publicly readable, or a `cdn.public_url` pointing straight at it, lets anyone fetch the ciphertext by hash. Keep the bucket private and do not point a CDN at it while encryption is on.
+
+**Cached derivatives.** Resized variants and thumbnails of a server-encrypted image are plaintext, so they are never put in the shared cache; they are regenerated per request.
 
 **Limit.** Rewrapping protects against someone who holds the old master key and reads the database after the rotation. Anyone who holds the old key and also copied `encrypted_dek` values from before the rotation can still unwrap those DEKs and decrypt those blobs; closing that needs the blobs re-encrypted under new DEKs, which this procedure does not do.
 

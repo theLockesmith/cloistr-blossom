@@ -27,25 +27,25 @@ const (
 )
 
 type videoService struct {
-	blobs        core.BlobStorage
-	storage      storage.StorageBackend
-	cache        cache.Cache
-	workDir      string
-	ffmpegPath   string
-	log          *zap.Logger
-	jobs         map[string]*core.TranscodeJob
-	jobsMu       sync.RWMutex
-	cdnBaseUrl   string
-	hwAccel      core.HWAccelConfig
-	encoder      string          // detected encoder (libx264, h264_nvenc, hevc_nvenc, etc.)
-	codec        core.VideoCodec // selected codec (h264, hevc, av1)
+	blobs      core.BlobStorage
+	storage    storage.StorageBackend
+	cache      cache.Cache
+	workDir    string
+	ffmpegPath string
+	log        *zap.Logger
+	jobs       map[string]*core.TranscodeJob
+	jobsMu     sync.RWMutex
+	cdnBaseUrl string
+	hwAccel    core.HWAccelConfig
+	encoder    string          // detected encoder (libx264, h264_nvenc, hevc_nvenc, etc.)
+	codec      core.VideoCodec // selected codec (h264, hevc, av1)
 }
 
 // VideoConfig holds configuration for the video service.
 type VideoConfig struct {
-	WorkDir    string            // Directory for temporary transcoding files
-	FFmpegPath string            // Path to FFmpeg binary (empty = auto-detect)
-	CDNBaseUrl string            // Base URL for serving segments
+	WorkDir    string             // Directory for temporary transcoding files
+	FFmpegPath string             // Path to FFmpeg binary (empty = auto-detect)
+	CDNBaseUrl string             // Base URL for serving segments
 	HWAccel    core.HWAccelConfig // Hardware acceleration configuration
 }
 
@@ -85,7 +85,7 @@ func NewVideoService(
 	encoder := detectEncoder(ffmpegPath, conf.HWAccel, codec, log)
 
 	svc := &videoService{
-		blobs:        blobs,
+		blobs:      blobs,
 		storage:    storageBackend,
 		cache:      appCache,
 		workDir:    workDir,
@@ -352,7 +352,7 @@ func (s *videoService) runTranscode(ctx context.Context, job *core.TranscodeJob)
 	s.updateJobStatus(job, core.TranscodeStatusProcessing, 0, "")
 
 	// Get original video from storage
-	reader, err := s.storage.Get(ctx, job.BlobHash)
+	reader, err := openRawObject(ctx, s.blobs, s.storage, job.BlobHash)
 	if err != nil {
 		s.updateJobStatus(job, core.TranscodeStatusFailed, 0, fmt.Sprintf("get blob: %v", err))
 		return
@@ -490,7 +490,7 @@ func (s *videoService) buildTranscodeArgs(inputPath, outputPath, outputDir strin
 		args = append(args,
 			"-preset", preset,
 			"-rc", "vbr", // Variable bitrate
-			"-cq", "23",  // Constant quality (similar to CRF)
+			"-cq", "23", // Constant quality (similar to CRF)
 		)
 		if s.hwAccel.LookAhead > 0 {
 			// Clamp to maximum supported by most NVENC models

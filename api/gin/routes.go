@@ -48,7 +48,7 @@ func SetupRoutes(
 		UTC:        true,
 		SkipPaths:  []string{service.MirrorRoutePath},
 	}))
-	r.Use(ginzap.RecoveryWithZap(log, true))
+	r.Use(recoveryMiddleware(log))
 	r.Use(MetricsMiddleware())
 
 	// Rate limiting middleware
