@@ -1,3 +1,4 @@
 .github/
 *.sqlite3
 *.db
+.git

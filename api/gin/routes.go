@@ -93,6 +93,9 @@ func SetupRoutes(
 	// Prometheus metrics endpoint
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
+	// Build identity for deploy proofs (commit, ref, pipeline, builtAt)
+	mountVersion(r)
+
 	// Payment middleware for upload operations (BUD-07)
 	var paymentMW gin.HandlerFunc
 	if services.Payment() != nil && services.Payment().IsEnabled() {
