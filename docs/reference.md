@@ -291,6 +291,7 @@ Server discovery and feature advertisement at `/.well-known/blossom`.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/.well-known/blossom` | No | Get server capabilities |
+| GET/HEAD | `/version.json` | No | Build identity: `{commit, ref, pipeline, builtAt}`, `Cache-Control: no-store`. `commit` is the full SHA the image was built from, or `unknown` |
 | GET | `/.well-known/health` | No | Health check |
 
 **Response** (example with every feature enabled; each flag reflects the server's own config):
