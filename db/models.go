@@ -8,6 +8,14 @@ import (
 	"database/sql"
 )
 
+type AdminSession struct {
+	TokenHash   string
+	LoginEvent  string
+	Pubkey      string
+	ExpiresAt   int64
+	LoggedOutAt sql.NullInt64
+}
+
 type Blob struct {
 	Pubkey          string
 	Hash            string
@@ -157,11 +165,6 @@ type Report struct {
 	ReviewedBy     sql.NullString
 	CreatedAt      int64
 	ReviewedAt     sql.NullInt64
-}
-
-type RevokedAdminSession struct {
-	SessionID string
-	ExpiresAt int64
 }
 
 type TransparencyStat struct {

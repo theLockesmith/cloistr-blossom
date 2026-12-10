@@ -5,14 +5,27 @@ import (
 	"time"
 )
 
-// AdminSessionStore records which admin sessions were logged out. It is shared
-// by all replicas and survives restarts.
-type AdminSessionStore interface {
-	// Revoke ends a session for good. expiresAt is when the session would have
-	// expired on its own; the record is kept at least until then.
-	Revoke(ctx context.Context, sessionID string, expiresAt time.Time) error
+// AdminSession is a logged-in admin session.
+type AdminSession struct {
+	Pubkey    string
+	ExpiresAt time.Time
+}
 
-	// IsRevoked reports whether the session was logged out. On an error the
-	// answer is unknown and the caller must refuse access.
-	IsRevoked(ctx context.Context, sessionID string) (bool, error)
+// AdminSessionStore holds the admin sessions. It is shared by all replicas and
+// survives restarts. It never sees a session token, only its hash. Every call
+// returns within a short time limit, with an error if the store did not answer;
+// the caller must then refuse access.
+type AdminSessionStore interface {
+	// Create opens a session with a login event and reports whether it did. It
+	// does not if the event already opened one, even one that has ended. The
+	// event is remembered until the session expires, so a session must outlive
+	// the time its login event is accepted.
+	Create(ctx context.Context, tokenHash, loginEvent string, session AdminSession) (bool, error)
+
+	// Get returns the session, or nil if there is none or it was logged out or
+	// has expired.
+	Get(ctx context.Context, tokenHash string) (*AdminSession, error)
+
+	// End logs the session out. Ending one that does not exist is not an error.
+	End(ctx context.Context, tokenHash string) error
 }

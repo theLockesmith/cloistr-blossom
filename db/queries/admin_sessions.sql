@@ -1,13 +1,18 @@
--- name: RevokeAdminSession :exec
-INSERT INTO revoked_admin_sessions(session_id, expires_at)
-VALUES ($1, $2)
-ON CONFLICT (session_id) DO NOTHING;
+-- name: CreateAdminSession :execrows
+INSERT INTO admin_sessions(token_hash, login_event, pubkey, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (login_event) DO NOTHING;
 
--- name: CountRevokedAdminSession :one
-SELECT COUNT(*)
-FROM revoked_admin_sessions
-WHERE session_id = $1;
+-- name: GetAdminSession :one
+SELECT pubkey, expires_at
+FROM admin_sessions
+WHERE token_hash = $1 AND logged_out_at IS NULL;
 
--- name: DeleteExpiredRevokedAdminSessions :exec
-DELETE FROM revoked_admin_sessions
+-- name: EndAdminSession :exec
+UPDATE admin_sessions
+SET logged_out_at = $2
+WHERE token_hash = $1 AND logged_out_at IS NULL;
+
+-- name: DeleteExpiredAdminSessions :exec
+DELETE FROM admin_sessions
 WHERE expires_at < $1;

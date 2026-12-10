@@ -7,43 +7,75 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
-const countRevokedAdminSession = `-- name: CountRevokedAdminSession :one
-SELECT COUNT(*)
-FROM revoked_admin_sessions
-WHERE session_id = $1
+const createAdminSession = `-- name: CreateAdminSession :execrows
+INSERT INTO admin_sessions(token_hash, login_event, pubkey, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (login_event) DO NOTHING
 `
 
-func (q *Queries) CountRevokedAdminSession(ctx context.Context, sessionID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRevokedAdminSession, sessionID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CreateAdminSessionParams struct {
+	TokenHash  string
+	LoginEvent string
+	Pubkey     string
+	ExpiresAt  int64
 }
 
-const deleteExpiredRevokedAdminSessions = `-- name: DeleteExpiredRevokedAdminSessions :exec
-DELETE FROM revoked_admin_sessions
+func (q *Queries) CreateAdminSession(ctx context.Context, arg CreateAdminSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createAdminSession,
+		arg.TokenHash,
+		arg.LoginEvent,
+		arg.Pubkey,
+		arg.ExpiresAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteExpiredAdminSessions = `-- name: DeleteExpiredAdminSessions :exec
+DELETE FROM admin_sessions
 WHERE expires_at < $1
 `
 
-func (q *Queries) DeleteExpiredRevokedAdminSessions(ctx context.Context, expiresAt int64) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredRevokedAdminSessions, expiresAt)
+func (q *Queries) DeleteExpiredAdminSessions(ctx context.Context, expiresAt int64) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredAdminSessions, expiresAt)
 	return err
 }
 
-const revokeAdminSession = `-- name: RevokeAdminSession :exec
-INSERT INTO revoked_admin_sessions(session_id, expires_at)
-VALUES ($1, $2)
-ON CONFLICT (session_id) DO NOTHING
+const endAdminSession = `-- name: EndAdminSession :exec
+UPDATE admin_sessions
+SET logged_out_at = $2
+WHERE token_hash = $1 AND logged_out_at IS NULL
 `
 
-type RevokeAdminSessionParams struct {
-	SessionID string
+type EndAdminSessionParams struct {
+	TokenHash   string
+	LoggedOutAt sql.NullInt64
+}
+
+func (q *Queries) EndAdminSession(ctx context.Context, arg EndAdminSessionParams) error {
+	_, err := q.db.ExecContext(ctx, endAdminSession, arg.TokenHash, arg.LoggedOutAt)
+	return err
+}
+
+const getAdminSession = `-- name: GetAdminSession :one
+SELECT pubkey, expires_at
+FROM admin_sessions
+WHERE token_hash = $1 AND logged_out_at IS NULL
+`
+
+type GetAdminSessionRow struct {
+	Pubkey    string
 	ExpiresAt int64
 }
 
-func (q *Queries) RevokeAdminSession(ctx context.Context, arg RevokeAdminSessionParams) error {
-	_, err := q.db.ExecContext(ctx, revokeAdminSession, arg.SessionID, arg.ExpiresAt)
-	return err
+func (q *Queries) GetAdminSession(ctx context.Context, tokenHash string) (GetAdminSessionRow, error) {
+	row := q.db.QueryRowContext(ctx, getAdminSession, tokenHash)
+	var i GetAdminSessionRow
+	err := row.Scan(&i.Pubkey, &i.ExpiresAt)
+	return i, err
 }
