@@ -159,6 +159,11 @@ type Report struct {
 	ReviewedAt     sql.NullInt64
 }
 
+type RevokedAdminSession struct {
+	SessionID string
+	ExpiresAt int64
+}
+
 type TransparencyStat struct {
 	ID               int32
 	TotalReports     int64

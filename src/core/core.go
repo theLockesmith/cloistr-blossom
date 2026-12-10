@@ -36,6 +36,7 @@ type Services interface {
 	UploadLimits() UploadLimitsService
 	MediaMirror() MediaMirrorService
 	TusUploads() TusUploadStore
+	AdminSessions() AdminSessionStore
 }
 
 // CDNService handles content delivery network integration for blob serving.
