@@ -285,7 +285,7 @@ func SetupRoutes(
 	r.GET("/transparency", getTransparencyPage(services))
 
 	// Admin dashboard and API
-	RegisterAdminRoutes(r, services, adminPubkey, log)
+	RegisterAdminRoutes(r, services, cdnBaseUrl, adminPubkey, log)
 
 	// Chunked upload endpoints
 	if services.ChunkedUpload() != nil {

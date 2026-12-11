@@ -1,186 +1,168 @@
 package gin
 
 import (
-	"crypto/hmac"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
+	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"github.com/gin-gonic/gin"
 	goNostr "github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 )
 
-// AdminSession represents an authenticated admin session.
-type AdminSession struct {
-	Pubkey    string    `json:"pubkey"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
+const adminSessionTTL = 24 * time.Hour
 
-// AdminAuthManager handles admin authentication and session management.
+// maxAdminLoginAge limits how long after signing a login event is accepted,
+// whatever its expiration tag says. clockSkewTolerance is allowed on top.
+const maxAdminLoginAge = 5 * time.Minute
+
+// errSessionStoreUnavailable means the session's state could not be read or
+// written. Access is refused, as it is for an invalid session.
+var errSessionStoreUnavailable = errors.New("admin session store unavailable")
+
+// AdminAuthManager handles admin authentication and session management. All
+// session state is in the store, so every replica gives the same answer.
 type AdminAuthManager struct {
-	adminPubkey   string
-	secretKey     []byte
-	sessions      map[string]*AdminSession
-	sessionsMutex sync.RWMutex
-	log           *zap.Logger
+	adminPubkey string
+	serverName  string // what a login event's server tag must say
+	store       core.AdminSessionStore
+	log         *zap.Logger
 }
 
-// NewAdminAuthManager creates a new admin auth manager.
-func NewAdminAuthManager(adminPubkey string, log *zap.Logger) *AdminAuthManager {
-	// Generate a random secret key for signing tokens
-	secretKey := make([]byte, 32)
-	if _, err := rand.Read(secretKey); err != nil {
-		// SECURITY: Do not fall back to predictable key - fail fast
-		log.Fatal("failed to generate secure random key - crypto/rand unavailable",
-			zap.Error(err))
+// adminServerName returns the domain login events must name in their server tag
+// (BUD-11): the host of the configured public URL. It never comes from the
+// request, whose Host header the sender chooses. It is "" if the URL has no
+// host, and then no login is accepted.
+func adminServerName(publicURL string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// NewAdminAuthManager creates a new admin auth manager for the server at
+// publicURL.
+func NewAdminAuthManager(adminPubkey, publicURL string, store core.AdminSessionStore, log *zap.Logger) *AdminAuthManager {
+	serverName := adminServerName(publicURL)
+	if serverName == "" {
+		log.Error("admin login disabled: cdn_url has no host", zap.String("cdn_url", publicURL))
 	}
 
 	return &AdminAuthManager{
 		adminPubkey: adminPubkey,
-		secretKey:   secretKey,
-		sessions:    make(map[string]*AdminSession),
+		serverName:  serverName,
+		store:       store,
 		log:         log,
 	}
 }
 
-// CreateSession creates a new admin session and returns a token.
-func (m *AdminAuthManager) CreateSession(pubkey string) (string, error) {
-	session := &AdminSession{
-		Pubkey:    pubkey,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(24 * time.Hour), // 24 hour sessions
-	}
-
-	// Create token: base64(pubkey:expiry:signature)
-	data := fmt.Sprintf("%s:%d", pubkey, session.ExpiresAt.Unix())
-	sig := m.sign(data)
-	token := base64.URLEncoding.EncodeToString([]byte(data + ":" + sig))
-
-	m.sessionsMutex.Lock()
-	m.sessions[token] = session
-	m.sessionsMutex.Unlock()
-
-	return token, nil
+// hashAdminToken returns the form of a session token that is stored. Tokens are
+// 256 random bits, so a plain hash cannot be reversed by guessing.
+func hashAdminToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
-// ValidateSession validates a session token and returns the session.
-func (m *AdminAuthManager) ValidateSession(token string) (*AdminSession, error) {
-	// First check in-memory cache
-	m.sessionsMutex.RLock()
-	session, exists := m.sessions[token]
-	m.sessionsMutex.RUnlock()
-
-	if exists {
-		if time.Now().After(session.ExpiresAt) {
-			m.InvalidateSession(token)
-			return nil, fmt.Errorf("session expired")
-		}
-		return session, nil
+// CreateSession opens a session with a verified login event and returns its
+// token. Each event opens one session: after that it is refused on every
+// replica, also once the session has ended.
+func (m *AdminAuthManager) CreateSession(ctx context.Context, login *goNostr.Event) (string, *core.AdminSession, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, fmt.Errorf("generate session token: %w", err)
 	}
-
-	// Validate token signature
-	decoded, err := base64.URLEncoding.DecodeString(token)
+	token := hex.EncodeToString(raw)
+	session := &core.AdminSession{Pubkey: login.PubKey, ExpiresAt: time.Now().Add(adminSessionTTL)}
+	// GetID computes the id from the signed content. The event's own id field
+	// is not signed; the sender can write anything there.
+	created, err := m.store.Create(ctx, hashAdminToken(token), login.GetID(), *session)
 	if err != nil {
-		return nil, fmt.Errorf("invalid token format")
+		m.log.Error("admin login refused: session not recorded", zap.Error(err))
+		return "", nil, errSessionStoreUnavailable
 	}
-
-	parts := strings.Split(string(decoded), ":")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid token structure")
+	if !created {
+		return "", nil, errors.New("auth event was already used, sign a new one")
 	}
+	return token, session, nil
+}
 
-	pubkey := parts[0]
-	expiryStr := parts[1]
-	sig := parts[2]
-
-	// Verify signature
-	data := fmt.Sprintf("%s:%s", pubkey, expiryStr)
-	if !m.verify(data, sig) {
-		return nil, fmt.Errorf("invalid token signature")
+// ValidateSession returns the token's session if it is live. If the store
+// cannot answer, the session is refused with errSessionStoreUnavailable.
+func (m *AdminAuthManager) ValidateSession(ctx context.Context, token string) (*core.AdminSession, error) {
+	session, err := m.store.Get(ctx, hashAdminToken(token))
+	if err != nil {
+		m.log.Error("admin access refused: session state unknown", zap.Error(err))
+		return nil, errSessionStoreUnavailable
 	}
-
-	// Check expiry
-	var expiry int64
-	fmt.Sscanf(expiryStr, "%d", &expiry)
-	if time.Now().Unix() > expiry {
-		return nil, fmt.Errorf("session expired")
+	if session == nil {
+		return nil, errors.New("no such session, or it has ended")
 	}
-
-	// Verify pubkey is admin
-	if pubkey != m.adminPubkey {
-		return nil, fmt.Errorf("not an admin")
+	// Sessions outlive a restart, and the configured admin may have changed.
+	if session.Pubkey != m.adminPubkey {
+		return nil, errors.New("not an admin")
 	}
-
-	session = &AdminSession{
-		Pubkey:    pubkey,
-		ExpiresAt: time.Unix(expiry, 0),
-	}
-
-	// Cache the session
-	m.sessionsMutex.Lock()
-	m.sessions[token] = session
-	m.sessionsMutex.Unlock()
-
 	return session, nil
 }
 
-// InvalidateSession removes a session.
-func (m *AdminAuthManager) InvalidateSession(token string) {
-	m.sessionsMutex.Lock()
-	delete(m.sessions, token)
-	m.sessionsMutex.Unlock()
+// InvalidateSession logs a session out on every replica.
+func (m *AdminAuthManager) InvalidateSession(ctx context.Context, token string) error {
+	if err := m.store.End(ctx, hashAdminToken(token)); err != nil {
+		m.log.Error("admin logout not recorded", zap.Error(err))
+		return errSessionStoreUnavailable
+	}
+	return nil
 }
 
-func (m *AdminAuthManager) sign(data string) string {
-	h := hmac.New(sha256.New, m.secretKey)
-	h.Write([]byte(data))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func (m *AdminAuthManager) verify(data, signature string) bool {
-	expected := m.sign(data)
-	return hmac.Equal([]byte(expected), []byte(signature))
-}
-
-// VerifyNostrAdminAuth verifies a Nostr auth event for admin access.
-func (m *AdminAuthManager) VerifyNostrAdminAuth(eventBase64 string) (string, error) {
+// VerifyNostrAdminAuth verifies a signed login event. CreateSession then makes
+// sure it is used only once.
+func (m *AdminAuthManager) VerifyNostrAdminAuth(eventBase64 string) (*goNostr.Event, error) {
 	eventBytes, err := base64.StdEncoding.DecodeString(eventBase64)
 	if err != nil {
-		return "", fmt.Errorf("invalid base64: %w", err)
+		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
 
 	ev := &goNostr.Event{}
 	if err := json.Unmarshal(eventBytes, ev); err != nil {
-		return "", fmt.Errorf("invalid JSON: %w", err)
+		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 
 	// Verify signature
 	if ok, err := ev.CheckSignature(); !ok || err != nil {
-		return "", fmt.Errorf("invalid signature")
+		return nil, fmt.Errorf("invalid signature")
 	}
 
 	// Must be kind 24242
 	if ev.Kind != 24242 {
-		return "", fmt.Errorf("invalid event kind: expected 24242, got %d", ev.Kind)
+		return nil, fmt.Errorf("invalid event kind: expected 24242, got %d", ev.Kind)
 	}
 
-	// Check created_at is not in the future
-	if ev.CreatedAt.Time().After(time.Now()) {
-		return "", fmt.Errorf("event created_at is in the future")
+	// Check created_at is recent
+	now := time.Now()
+	if ev.CreatedAt.Time().After(now.Add(clockSkewTolerance)) {
+		return nil, fmt.Errorf("event created_at is in the future")
+	}
+	if now.After(ev.CreatedAt.Time().Add(maxAdminLoginAge + clockSkewTolerance)) {
+		return nil, fmt.Errorf("auth event is too old, sign a new one")
 	}
 
 	// Find required tags
 	var tTag, expirationTag string
+	var serverTags []string
 	for _, tag := range ev.Tags {
 		if len(tag) >= 2 {
 			switch tag[0] {
@@ -188,59 +170,71 @@ func (m *AdminAuthManager) VerifyNostrAdminAuth(eventBase64 string) (string, err
 				tTag = tag[1]
 			case "expiration":
 				expirationTag = tag[1]
+			case "server":
+				serverTags = append(serverTags, tag[1])
 			}
 		}
 	}
 
 	// Verify t tag is "admin"
 	if tTag != "admin" {
-		return "", fmt.Errorf("invalid action: expected 'admin', got '%s'", tTag)
+		return nil, fmt.Errorf("invalid action: expected 'admin', got '%s'", tTag)
+	}
+
+	// Must name this server and no other, so that no other server can use it here
+	if m.serverName == "" || len(serverTags) != 1 || !strings.EqualFold(serverTags[0], m.serverName) {
+		return nil, fmt.Errorf("auth event is not for this server: expected one server tag, '%s'", m.serverName)
 	}
 
 	// Verify expiration
 	if expirationTag == "" {
-		return "", fmt.Errorf("missing expiration tag")
+		return nil, fmt.Errorf("missing expiration tag")
 	}
 
 	var expiry int64
 	fmt.Sscanf(expirationTag, "%d", &expiry)
 	if time.Now().Unix() > expiry {
-		return "", fmt.Errorf("auth event expired")
+		return nil, fmt.Errorf("auth event expired")
 	}
 
 	// Verify pubkey is admin
 	if ev.PubKey != m.adminPubkey {
-		return "", fmt.Errorf("not authorized: pubkey is not admin")
+		return nil, fmt.Errorf("not authorized: pubkey is not admin")
 	}
 
-	return ev.PubKey, nil
+	return ev, nil
+}
+
+// adminSessionToken returns the request's session token, from the cookie or
+// else the Authorization header, or "" if it has none.
+func adminSessionToken(c *gin.Context) string {
+	if cookie, err := c.Cookie("admin_session"); err == nil && cookie != "" {
+		return cookie
+	}
+	if token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
+		return token
+	}
+	return ""
+}
+
+func abortSessionStoreUnavailable(c *gin.Context, message string) {
+	clerrors.ServiceUnavailable(clerrors.CodeServiceUnavailable, message, 5).Abort(c)
 }
 
 // AdminSessionMiddleware protects routes with session token authentication.
 func AdminSessionMiddleware(authManager *AdminAuthManager) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Check for session token in cookie or Authorization header
-		var token string
-
-		// Try cookie first
-		if cookie, err := c.Cookie("admin_session"); err == nil {
-			token = cookie
-		}
-
-		// Try Authorization header (Bearer token)
-		if token == "" {
-			authHeader := c.GetHeader("Authorization")
-			if strings.HasPrefix(authHeader, "Bearer ") {
-				token = strings.TrimPrefix(authHeader, "Bearer ")
-			}
-		}
-
+		token := adminSessionToken(c)
 		if token == "" {
 			clerrors.Unauthorized(clerrors.CodeAuthRequired, "authentication required").Abort(c)
 			return
 		}
 
-		session, err := authManager.ValidateSession(token)
+		session, err := authManager.ValidateSession(c.Request.Context(), token)
+		if errors.Is(err, errSessionStoreUnavailable) {
+			abortSessionStoreUnavailable(c, "cannot check the session, try again")
+			return
+		}
 		if err != nil {
 			authManager.log.Debug("admin session validation failed", zap.Error(err))
 			clerrors.Unauthorized(clerrors.CodeAuthInvalid, "invalid or expired session").Abort(c)
@@ -279,16 +273,19 @@ func adminLogin(authManager *AdminAuthManager) gin.HandlerFunc {
 			return
 		}
 
-		pubkey, err := authManager.VerifyNostrAdminAuth(req.AuthEvent)
+		login, err := authManager.VerifyNostrAdminAuth(req.AuthEvent)
+		var token string
+		var session *core.AdminSession
+		if err == nil {
+			token, session, err = authManager.CreateSession(c.Request.Context(), login)
+		}
+		if errors.Is(err, errSessionStoreUnavailable) {
+			abortSessionStoreUnavailable(c, "cannot log in right now, try again")
+			return
+		}
 		if err != nil {
 			authManager.log.Debug("admin login failed", zap.Error(err))
 			clerrors.Unauthorized(clerrors.CodeAuthInvalid, err.Error()).Abort(c)
-			return
-		}
-
-		token, err := authManager.CreateSession(pubkey)
-		if err != nil {
-			clerrors.InternalError(clerrors.CodeInternalError, "failed to create session").Abort(c)
 			return
 		}
 
@@ -307,8 +304,8 @@ func adminLogin(authManager *AdminAuthManager) gin.HandlerFunc {
 
 		c.JSON(http.StatusOK, AdminLoginResponse{
 			Token:     token,
-			ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
-			Pubkey:    pubkey,
+			ExpiresAt: session.ExpiresAt.Unix(),
+			Pubkey:    session.Pubkey,
 		})
 	}
 }
@@ -316,14 +313,12 @@ func adminLogin(authManager *AdminAuthManager) gin.HandlerFunc {
 // adminLogout handles admin logout.
 func adminLogout(authManager *AdminAuthManager) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Get token from cookie or header
-		var token string
-		if cookie, err := c.Cookie("admin_session"); err == nil {
-			token = cookie
-		}
-
-		if token != "" {
-			authManager.InvalidateSession(token)
+		if token := adminSessionToken(c); token != "" {
+			if err := authManager.InvalidateSession(c.Request.Context(), token); err != nil {
+				// Keep the cookie: the session is still live, and a retry needs it.
+				abortSessionStoreUnavailable(c, "logout failed, the session is still active, try again")
+				return
+			}
 		}
 
 		// Clear cookie
@@ -345,23 +340,17 @@ func adminLogout(authManager *AdminAuthManager) gin.HandlerFunc {
 // adminCheckSession checks if the current session is valid.
 func adminCheckSession(authManager *AdminAuthManager) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var token string
-		if cookie, err := c.Cookie("admin_session"); err == nil {
-			token = cookie
-		}
-		if token == "" {
-			authHeader := c.GetHeader("Authorization")
-			if strings.HasPrefix(authHeader, "Bearer ") {
-				token = strings.TrimPrefix(authHeader, "Bearer ")
-			}
-		}
-
+		token := adminSessionToken(c)
 		if token == "" {
 			c.JSON(http.StatusOK, gin.H{"authenticated": false})
 			return
 		}
 
-		session, err := authManager.ValidateSession(token)
+		session, err := authManager.ValidateSession(c.Request.Context(), token)
+		if errors.Is(err, errSessionStoreUnavailable) {
+			abortSessionStoreUnavailable(c, "cannot check the session, try again")
+			return
+		}
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{"authenticated": false})
 			return
@@ -377,7 +366,8 @@ func adminCheckSession(authManager *AdminAuthManager) gin.HandlerFunc {
 
 // adminLoginPageHTML returns the admin login page HTML. An admin signs the
 // login event with a NIP-07 browser extension, or signs it elsewhere and pastes it.
-func adminLoginPageHTML(adminPubkey string) string {
+// serverName goes into the event the page asks the admin to sign.
+func adminLoginPageHTML(adminPubkey, serverName string) string {
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -569,7 +559,7 @@ func adminLoginPageHTML(adminPubkey string) string {
                 <label for="auth-event">Signed Auth Event (Base64)</label>
                 <textarea id="auth-event" placeholder="Paste base64-encoded signed kind 24242 event..."
                     style="width: 100%; height: 100px; padding: 10px; border: 1px solid #d1d5db; border-radius: 8px; font-family: monospace; font-size: 12px; resize: vertical;"></textarea>
-                <p class="hint">Generate with: t=admin, expiration=5min from now</p>
+                <p class="hint">Generate with: t=admin, server=` + html.EscapeString(serverName) + `, expiration=5min from now. Works once.</p>
             </div>
             <button class="btn btn-primary" onclick="loginWithEvent()" style="margin-top: 15px;">
                 Login
@@ -585,6 +575,7 @@ func adminLoginPageHTML(adminPubkey string) string {
 
     <script>
         const ADMIN_PUBKEY = '` + adminPubkey + `';
+        const SERVER_NAME = '` + template.JSEscapeString(serverName) + `';
 
         function switchTab(tabName) {
             document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -649,6 +640,7 @@ func adminLoginPageHTML(adminPubkey string) string {
                 created_at: Math.floor(Date.now() / 1000),
                 tags: [
                     ['t', 'admin'],
+                    ['server', SERVER_NAME],
                     ['expiration', String(Math.floor(Date.now() / 1000) + 300)]
                 ],
                 content: ''

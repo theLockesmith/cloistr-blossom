@@ -8,6 +8,14 @@ import (
 	"database/sql"
 )
 
+type AdminSession struct {
+	TokenHash   string
+	LoginEvent  string
+	Pubkey      string
+	ExpiresAt   int64
+	LoggedOutAt sql.NullInt64
+}
+
 type Blob struct {
 	Pubkey          string
 	Hash            string

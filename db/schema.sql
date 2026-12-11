@@ -247,3 +247,11 @@ CREATE TABLE IF NOT EXISTS tus_upload_chunks (
     object_key   TEXT NOT NULL,
     PRIMARY KEY (upload_id, chunk_offset)
 );
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    token_hash    TEXT PRIMARY KEY,
+    login_event   TEXT NOT NULL UNIQUE,
+    pubkey        TEXT NOT NULL,
+    expires_at    BIGINT NOT NULL,
+    logged_out_at BIGINT
+);

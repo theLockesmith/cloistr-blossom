@@ -46,6 +46,7 @@ type services struct {
 	uploadLimits  core.UploadLimitsService
 	mediaMirror   core.MediaMirrorService
 	tusUploads    core.TusUploadStore
+	adminSessions core.AdminSessionStore
 	cache         cache.Cache
 	conf          *config.Config
 }
@@ -407,6 +408,7 @@ func New(
 		uploadLimits:  uploadLimitsService,
 		mediaMirror:   mediaMirrorService,
 		tusUploads:    NewTusStore(database, queries, storageBackend, log),
+		adminSessions: NewAdminSessionStore(queries, log),
 		cache:         appCache,
 		conf:          conf,
 	}
@@ -510,6 +512,10 @@ func (s *services) UploadLimits() core.UploadLimitsService {
 
 func (s *services) TusUploads() core.TusUploadStore {
 	return s.tusUploads
+}
+
+func (s *services) AdminSessions() core.AdminSessionStore {
+	return s.adminSessions
 }
 
 func (s *services) MediaMirror() core.MediaMirrorService {

@@ -15,7 +15,7 @@ func adminLoginPage(t *testing.T) string {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	RegisterAdminRoutes(r, nil, strings.Repeat("ab", 32), zap.NewNop())
+	RegisterAdminRoutes(r, servicesWithSessions{}, "https://"+adminTestServer, strings.Repeat("ab", 32), zap.NewNop())
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/login", nil))
 	if w.Code != http.StatusOK {

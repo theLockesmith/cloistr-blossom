@@ -409,8 +409,12 @@ func adminDashboardHTML(stats AdminStats) string {
 
         async function logout() {
             try {
-                await fetch('/admin/api/logout', { method: 'POST' });
-            } catch (e) {}
+                const resp = await fetch('/admin/api/logout', { method: 'POST' });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            } catch (e) {
+                alert('Logout failed, you are still logged in. Try again. (' + e.message + ')');
+                return;
+            }
             window.location.href = '/admin/login';
         }
 
@@ -586,7 +590,7 @@ func actionReport(services core.Services) gin.HandlerFunc {
 		// Get admin pubkey from session
 		adminPubkey := ""
 		if session, exists := ctx.Get("admin_session"); exists {
-			if s, ok := session.(*AdminSession); ok {
+			if s, ok := session.(*core.AdminSession); ok {
 				adminPubkey = s.Pubkey
 			}
 		}
@@ -680,7 +684,7 @@ func addToBlocklist(services core.Services) gin.HandlerFunc {
 		// Get admin pubkey from session
 		adminPubkey := ""
 		if session, exists := ctx.Get("admin_session"); exists {
-			if s, ok := session.(*AdminSession); ok {
+			if s, ok := session.(*core.AdminSession); ok {
 				adminPubkey = s.Pubkey
 			}
 		}
@@ -715,16 +719,16 @@ func removeFromBlocklist(services core.Services) gin.HandlerFunc {
 }
 
 // RegisterAdminRoutes registers admin routes on the router.
-func RegisterAdminRoutes(r *gin.Engine, services core.Services, adminPubkey string, log *zap.Logger) {
+func RegisterAdminRoutes(r *gin.Engine, services core.Services, publicURL, adminPubkey string, log *zap.Logger) {
 	// Create auth manager for session handling
-	authManager := NewAdminAuthManager(adminPubkey, log)
+	authManager := NewAdminAuthManager(adminPubkey, publicURL, services.AdminSessions(), log)
 
 	admin := r.Group("/admin")
 
 	// Public routes (no auth required)
 	admin.GET("/login", func(c *gin.Context) {
 		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, adminLoginPageHTML(adminPubkey))
+		c.String(http.StatusOK, adminLoginPageHTML(adminPubkey, authManager.serverName))
 	})
 
 	// API routes that don't require auth

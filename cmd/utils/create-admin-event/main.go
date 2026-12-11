@@ -17,7 +17,8 @@ func main() {
 		Kind:      24242,
 		Tags: nostr.Tags{
 			{"t", "admin"},
-			{"expiration", fmt.Sprintf("%d", time.Now().Add(time.Hour*24).Unix())},
+			{"server", "0.0.0.0"}, // host of cdn_url in config.example.yml
+			{"expiration", fmt.Sprintf("%d", time.Now().Add(5*time.Minute).Unix())},
 		},
 	}
 	ev.Sign(sk)
