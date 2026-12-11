@@ -79,8 +79,6 @@ func NewAdminAuthManager(adminPubkey, publicURL string, store core.AdminSessionS
 	}
 }
 
-// hashAdminToken returns the form of a session token that is stored. Tokens are
-// 256 random bits, so a plain hash cannot be reversed by guessing.
 // A session token is 32 random bytes followed by a 16-byte tag, an HMAC of
 // those bytes under the store's token key, hex-encoded. A token whose tag does
 // not match was not made here, and is refused without a session lookup, so
@@ -158,6 +156,9 @@ func (m *AdminAuthManager) tokenKey(ctx context.Context) ([]byte, error) {
 	return m.key, nil
 }
 
+// hashAdminToken returns the form of a session token that is stored. The
+// token's random part is 256 bits, so a plain hash cannot be reversed by
+// guessing; the whole token, tag included, is hashed.
 func hashAdminToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
