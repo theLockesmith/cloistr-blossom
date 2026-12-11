@@ -16,6 +16,11 @@ type AdminSession struct {
 	LoggedOutAt sql.NullInt64
 }
 
+type AdminTokenKey struct {
+	ID  int32
+	Key string
+}
+
 type Blob struct {
 	Pubkey          string
 	Hash            string

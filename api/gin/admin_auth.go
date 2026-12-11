@@ -2,6 +2,7 @@ package gin
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
@@ -41,6 +43,12 @@ type AdminAuthManager struct {
 	serverName  string // what a login event's server tag must say
 	store       core.AdminSessionStore
 	log         *zap.Logger
+
+	// The key that tags session tokens, loaded from the store once. keyLoad is
+	// open while one load is in flight; every request waits on that one.
+	keyMu   sync.Mutex
+	key     []byte
+	keyLoad chan struct{}
 }
 
 // adminServerName returns the domain login events must name in their server tag
@@ -73,6 +81,83 @@ func NewAdminAuthManager(adminPubkey, publicURL string, store core.AdminSessionS
 
 // hashAdminToken returns the form of a session token that is stored. Tokens are
 // 256 random bits, so a plain hash cannot be reversed by guessing.
+// A session token is 32 random bytes followed by a 16-byte tag, an HMAC of
+// those bytes under the store's token key, hex-encoded. A token whose tag does
+// not match was not made here, and is refused without a session lookup, so
+// junk tokens cannot take the store's query slots.
+const (
+	adminTokenRandomLen = 32
+	adminTokenTagLen    = 16
+)
+
+func adminTokenTag(key, random []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("blossom admin session token\x00"))
+	mac.Write(random)
+	return mac.Sum(nil)[:adminTokenTagLen]
+}
+
+func newAdminToken(key []byte) (string, error) {
+	random := make([]byte, adminTokenRandomLen)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate session token: %w", err)
+	}
+	return hex.EncodeToString(append(random, adminTokenTag(key, random)...)), nil
+}
+
+func adminTokenTagged(key []byte, token string) bool {
+	raw, err := hex.DecodeString(token)
+	// Only the form issued: an uppercase copy decodes to the same bytes but
+	// hashes to another row, so it would still cost a lookup.
+	if err != nil || len(raw) != adminTokenRandomLen+adminTokenTagLen || hex.EncodeToString(raw) != token {
+		return false
+	}
+	return hmac.Equal(raw[adminTokenRandomLen:], adminTokenTag(key, raw[:adminTokenRandomLen]))
+}
+
+// tokenKey returns the token key, loading it on first use. Concurrent callers
+// share one load. If the load fails, the next call tries again.
+func (m *AdminAuthManager) tokenKey(ctx context.Context) ([]byte, error) {
+	m.keyMu.Lock()
+	if m.key != nil {
+		key := m.key
+		m.keyMu.Unlock()
+		return key, nil
+	}
+	loading := m.keyLoad
+	if loading == nil {
+		loading = make(chan struct{})
+		m.keyLoad = loading
+		go func() {
+			// The store bounds the call's time itself.
+			key, err := m.store.TokenKey(context.Background())
+			if err != nil {
+				m.log.Error("admin token key unavailable", zap.Error(err))
+			}
+			m.keyMu.Lock()
+			if err == nil {
+				m.key = key
+			}
+			m.keyLoad = nil
+			m.keyMu.Unlock()
+			close(loading)
+		}()
+	}
+	m.keyMu.Unlock()
+
+	select {
+	case <-loading:
+	case <-ctx.Done():
+		return nil, errSessionStoreUnavailable
+	}
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+	if m.key == nil {
+		return nil, errSessionStoreUnavailable
+	}
+	return m.key, nil
+}
+
 func hashAdminToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -82,11 +167,14 @@ func hashAdminToken(token string) string {
 // token. Each event opens one session: after that it is refused on every
 // replica, also once the session has ended.
 func (m *AdminAuthManager) CreateSession(ctx context.Context, login *goNostr.Event) (string, *core.AdminSession, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", nil, fmt.Errorf("generate session token: %w", err)
+	key, err := m.tokenKey(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	token := hex.EncodeToString(raw)
+	token, err := newAdminToken(key)
+	if err != nil {
+		return "", nil, err
+	}
 	session := &core.AdminSession{Pubkey: login.PubKey, ExpiresAt: time.Now().Add(adminSessionTTL)}
 	// GetID computes the id from the signed content. The event's own id field
 	// is not signed; the sender can write anything there.
@@ -104,6 +192,13 @@ func (m *AdminAuthManager) CreateSession(ctx context.Context, login *goNostr.Eve
 // ValidateSession returns the token's session if it is live. If the store
 // cannot answer, the session is refused with errSessionStoreUnavailable.
 func (m *AdminAuthManager) ValidateSession(ctx context.Context, token string) (*core.AdminSession, error) {
+	key, err := m.tokenKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !adminTokenTagged(key, token) {
+		return nil, errors.New("no such session, or it has ended")
+	}
 	session, err := m.store.Get(ctx, hashAdminToken(token))
 	if err != nil {
 		m.log.Error("admin access refused: session state unknown", zap.Error(err))
@@ -121,6 +216,13 @@ func (m *AdminAuthManager) ValidateSession(ctx context.Context, token string) (*
 
 // InvalidateSession logs a session out on every replica.
 func (m *AdminAuthManager) InvalidateSession(ctx context.Context, token string) error {
+	key, err := m.tokenKey(ctx)
+	if err != nil {
+		return err
+	}
+	if !adminTokenTagged(key, token) {
+		return nil // not a session token: there is nothing to end
+	}
 	if err := m.store.End(ctx, hashAdminToken(token)); err != nil {
 		m.log.Error("admin logout not recorded", zap.Error(err))
 		return errSessionStoreUnavailable

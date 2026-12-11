@@ -23,10 +23,12 @@ func createAdminSessionsTable(t *testing.T) {
 	if integrationDB == nil {
 		t.Skip("no integration database")
 	}
-	raw, err := os.ReadFile("../../db/migrations/postgres/19_add_admin_sessions.sql")
-	require.NoError(t, err)
-	_, err = integrationDB.Exec(strings.SplitN(string(raw), "-- +migrate Down", 2)[0])
-	require.NoError(t, err)
+	for _, name := range []string{"19_add_admin_sessions.sql", "20_add_admin_token_key.sql"} {
+		raw, err := os.ReadFile("../../db/migrations/postgres/" + name)
+		require.NoError(t, err)
+		_, err = integrationDB.Exec(strings.SplitN(string(raw), "-- +migrate Down", 2)[0])
+		require.NoError(t, err)
+	}
 }
 
 func TestAdminSessionStore_Postgres(t *testing.T) {

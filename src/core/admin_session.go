@@ -28,4 +28,8 @@ type AdminSessionStore interface {
 
 	// End logs the session out. Ending one that does not exist is not an error.
 	End(ctx context.Context, tokenHash string) error
+
+	// TokenKey returns the key that tags session tokens, the same on every
+	// replica and after restarts. The first call on a new database makes it.
+	TokenKey(ctx context.Context) ([]byte, error)
 }

@@ -79,3 +79,24 @@ func (q *Queries) GetAdminSession(ctx context.Context, tokenHash string) (GetAdm
 	err := row.Scan(&i.Pubkey, &i.ExpiresAt)
 	return i, err
 }
+
+const getAdminTokenKey = `-- name: GetAdminTokenKey :one
+SELECT key FROM admin_token_key WHERE id = 1
+`
+
+func (q *Queries) GetAdminTokenKey(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getAdminTokenKey)
+	var key string
+	err := row.Scan(&key)
+	return key, err
+}
+
+const insertAdminTokenKey = `-- name: InsertAdminTokenKey :exec
+INSERT INTO admin_token_key(id, key) VALUES (1, $1)
+ON CONFLICT (id) DO NOTHING
+`
+
+func (q *Queries) InsertAdminTokenKey(ctx context.Context, key string) error {
+	_, err := q.db.ExecContext(ctx, insertAdminTokenKey, key)
+	return err
+}

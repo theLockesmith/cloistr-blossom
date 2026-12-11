@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -125,4 +127,26 @@ func (s *adminSessionStore) End(ctx context.Context, tokenHash string) error {
 		return fmt.Errorf("end admin session: %w", err)
 	}
 	return nil
+}
+
+func (s *adminSessionStore) TokenKey(ctx context.Context) ([]byte, error) {
+	fresh := make([]byte, 32)
+	if _, err := rand.Read(fresh); err != nil {
+		return nil, fmt.Errorf("make admin token key: %w", err)
+	}
+	// Of replicas starting together, the first insert wins and all read it.
+	stored, err := within(ctx, s.slots, s.timeout, func(ctx context.Context) (string, error) {
+		if err := s.queries.InsertAdminTokenKey(ctx, hex.EncodeToString(fresh)); err != nil {
+			return "", err
+		}
+		return s.queries.GetAdminTokenKey(ctx)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read admin token key: %w", err)
+	}
+	key, err := hex.DecodeString(stored)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("admin token key in the database is malformed")
+	}
+	return key, nil
 }
