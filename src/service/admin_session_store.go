@@ -17,30 +17,52 @@ import (
 // to answer about its session.
 const adminSessionStoreTimeout = 3 * time.Second
 
+// adminSessionMaxQueries bounds the session queries running at once in this
+// process, counting the ones left behind after a timeout. A database that
+// stops answering then holds at most this many goroutines and connections for
+// admin sessions, however many requests arrive; the rest are refused at the
+// timeout without starting a query.
+const adminSessionMaxQueries = 8
+
 type adminSessionStore struct {
 	queries *db.Queries
 	timeout time.Duration
+	slots   chan struct{}
 	log     *zap.Logger
 }
 
 // NewAdminSessionStore returns a core.AdminSessionStore on the database.
 func NewAdminSessionStore(queries *db.Queries, log *zap.Logger) core.AdminSessionStore {
-	return &adminSessionStore{queries: queries, timeout: adminSessionStoreTimeout, log: log}
+	return &adminSessionStore{
+		queries: queries,
+		timeout: adminSessionStoreTimeout,
+		slots:   make(chan struct{}, adminSessionMaxQueries),
+		log:     log,
+	}
 }
 
 // within runs a query and stops waiting for it at the timeout. The context
 // alone does not do that: lib/pq keeps reading from a server that stopped
 // answering after the context is done. The query is then left behind and ends
-// when its connection does.
-func within[T any](ctx context.Context, timeout time.Duration, query func(context.Context) (T, error)) (T, error) {
+// when its connection does. It holds one of slots until then, so left-behind
+// queries cannot pile up: with every slot taken, within waits for one until
+// the timeout and then gives up without querying.
+func within[T any](ctx context.Context, slots chan struct{}, timeout time.Duration, query func(context.Context) (T, error)) (T, error) {
 	type result struct {
 		val T
 		err error
 	}
+	var zero T
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 	done := make(chan result, 1)
 	go func() {
+		defer func() { <-slots }()
 		val, err := query(ctx)
 		done <- result{val, err}
 	}()
@@ -48,7 +70,6 @@ func within[T any](ctx context.Context, timeout time.Duration, query func(contex
 	case r := <-done:
 		return r.val, r.err
 	case <-ctx.Done():
-		var zero T
 		return zero, ctx.Err()
 	}
 }
@@ -56,7 +77,7 @@ func within[T any](ctx context.Context, timeout time.Duration, query func(contex
 func (s *adminSessionStore) Create(ctx context.Context, tokenHash, loginEvent string, session core.AdminSession) (bool, error) {
 	// One insert decides, so of two concurrent logins with one event only one
 	// succeeds.
-	n, err := within(ctx, s.timeout, func(ctx context.Context) (int64, error) {
+	n, err := within(ctx, s.slots, s.timeout, func(ctx context.Context) (int64, error) {
 		return s.queries.CreateAdminSession(ctx, db.CreateAdminSessionParams{
 			TokenHash:  tokenHash,
 			LoginEvent: loginEvent,
@@ -69,7 +90,7 @@ func (s *adminSessionStore) Create(ctx context.Context, tokenHash, loginEvent st
 	}
 	// Only logins add rows, so clearing old ones here bounds the table. The
 	// session exists already; a failed cleanup does not undo it.
-	if _, err := within(ctx, s.timeout, func(ctx context.Context) (struct{}, error) {
+	if _, err := within(ctx, s.slots, s.timeout, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, s.queries.DeleteExpiredAdminSessions(ctx, time.Now().Unix())
 	}); err != nil {
 		s.log.Warn("clean up expired admin sessions", zap.Error(err))
@@ -78,7 +99,7 @@ func (s *adminSessionStore) Create(ctx context.Context, tokenHash, loginEvent st
 }
 
 func (s *adminSessionStore) Get(ctx context.Context, tokenHash string) (*core.AdminSession, error) {
-	row, err := within(ctx, s.timeout, func(ctx context.Context) (db.GetAdminSessionRow, error) {
+	row, err := within(ctx, s.slots, s.timeout, func(ctx context.Context) (db.GetAdminSessionRow, error) {
 		return s.queries.GetAdminSession(ctx, tokenHash)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -95,7 +116,7 @@ func (s *adminSessionStore) Get(ctx context.Context, tokenHash string) (*core.Ad
 }
 
 func (s *adminSessionStore) End(ctx context.Context, tokenHash string) error {
-	if _, err := within(ctx, s.timeout, func(ctx context.Context) (struct{}, error) {
+	if _, err := within(ctx, s.slots, s.timeout, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, s.queries.EndAdminSession(ctx, db.EndAdminSessionParams{
 			TokenHash:   tokenHash,
 			LoggedOutAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
