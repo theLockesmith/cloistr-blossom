@@ -727,6 +727,8 @@ func RegisterAdminRoutes(r *gin.Engine, services core.Services, adminPubkey stri
 		c.String(http.StatusOK, adminLoginPageHTML(adminPubkey))
 	})
 
+	admin.GET("/assets/"+nobleSecp256k1File, serveAdminScript(nobleSecp256k1File))
+
 	// API routes that don't require auth
 	api := admin.Group("/api")
 	api.POST("/login", adminLogin(authManager))

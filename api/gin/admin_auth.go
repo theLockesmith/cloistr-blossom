@@ -383,8 +383,11 @@ func adminLoginPageHTML(adminPubkey string) string {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Blossom Admin Login</title>
-    <script src="https://unpkg.com/@noble/hashes@1.3.3/sha256.js"></script>
-    <script src="https://unpkg.com/@noble/secp256k1@2.0.0/index.js"></script>
+    <script type="module">
+        // Served by this server (admin_assets.go): the page loads nothing from another site.
+        import * as secp from '` + nobleSecp256k1Path + `';
+        window.nobleSecp256k1 = secp;
+    </script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
