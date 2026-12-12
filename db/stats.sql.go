@@ -10,7 +10,7 @@ import (
 )
 
 const getStats = `-- name: GetStats :one
-SELECT SUM(size) AS bytes_stored,
+SELECT CAST(COALESCE(SUM(size), 0) AS BIGINT) AS bytes_stored,
        COUNT(*) AS blob_count,
        COUNT(DISTINCT(pubkey)) AS pubkey_count
 FROM blobs
@@ -22,6 +22,9 @@ type GetStatsRow struct {
 	PubkeyCount int64
 }
 
+// SUM over no rows is NULL, so a server with no blobs needs the COALESCE.
+// CAST(... AS BIGINT) keeps the generated field an int64 on Postgres, where
+// SUM(BIGINT) is NUMERIC (see SumMirroredMediaSize). The COUNTs are never NULL.
 func (q *Queries) GetStats(ctx context.Context) (GetStatsRow, error) {
 	row := q.db.QueryRowContext(ctx, getStats)
 	var i GetStatsRow
