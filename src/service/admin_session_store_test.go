@@ -29,6 +29,27 @@ func checkAdminSessionStore(t *testing.T, database *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	store := NewAdminSessionStore(db.New(database), zap.NewNop())
+
+	// Every caller, also concurrent ones and another store on the same
+	// database, gets the same token key.
+	keys := make([][]byte, 8)
+	var keyWG sync.WaitGroup
+	for i := range keys {
+		keyWG.Add(1)
+		go func(i int) {
+			defer keyWG.Done()
+			k, err := NewAdminSessionStore(db.New(database), zap.NewNop()).TokenKey(ctx)
+			require.NoError(t, err)
+			keys[i] = k
+		}(i)
+	}
+	keyWG.Wait()
+	again, err := store.TokenKey(ctx)
+	require.NoError(t, err)
+	require.Len(t, again, 32)
+	for _, k := range keys {
+		require.Equal(t, again, k)
+	}
 	now := time.Now()
 	id := func(s string) string { return fmt.Sprintf("%s-%d", s, now.UnixNano()) }
 	live := core.AdminSession{Pubkey: "pk", ExpiresAt: time.Unix(now.Add(24*time.Hour).Unix(), 0)}

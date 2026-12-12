@@ -255,3 +255,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     expires_at    BIGINT NOT NULL,
     logged_out_at BIGINT
 );
+
+CREATE TABLE IF NOT EXISTS admin_token_key (
+    id  INTEGER PRIMARY KEY CHECK (id = 1),
+    key TEXT NOT NULL
+);
